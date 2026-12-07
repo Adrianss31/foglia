@@ -10,7 +10,8 @@ import kotlin.math.roundToInt
 data class Ingredient(
     val amount: Double? = null,
     val unit: String = "",
-    val name: String
+    val name: String,
+    val maxAmount: Double? = null
 )
 
 @Immutable
@@ -35,34 +36,79 @@ data class Recipe(
     val photo: String? = null, // "drawable:cacio_pepe" or absolute file path
     val note: String = "",
     val ingredients: List<Ingredient> = emptyList(),
-    val steps: List<RecipeStep> = emptyList()
+    val steps: List<RecipeStep> = emptyList(),
+    val tags: List<String> = emptyList(),
+    val createdAt: Long = 0L,
+    val lastCookedAt: Long? = null,
+    val cookedCount: Int = 0
 )
 
 @Serializable
 data class FogliaBackup(
     val app: String = "Foglia",
-    val version: Int = 1,
+    val version: Int = 2,
     val recipes: List<Recipe>
 )
 
 @Immutable
+@Serializable
 data class ActiveTimer(
     val id: String,
     val label: String,
     val totalSec: Int,
     val remainingSec: Int,
     val running: Boolean = true,
-    val finished: Boolean = false
+    val finished: Boolean = false,
+    val endAtEpochMs: Long? = null,
+    val recipeId: String? = null,
+    val stepIndex: Int? = null,
+    val promptDismissed: Boolean = false
+)
+
+@Immutable
+@Serializable
+data class ShoppingItem(
+    val id: String,
+    val name: String,
+    val amount: Double? = null,
+    val maxAmount: Double? = null,
+    val unit: String = "",
+    val checked: Boolean = false,
+    val recipeTitle: String? = null
+)
+
+@Serializable
+enum class LibrarySortOrder(val label: String) {
+    RECENT("Più recenti"),
+    NAME("Nome A–Z"),
+    TIME("Tempo"),
+    LAST_COOKED("Ultime cucinate")
+}
+
+@Serializable
+data class FogliaUserPrefs(
+    val darkThemeOverride: Boolean? = null,
+    val servingsMap: Map<String, Int> = emptyMap(),
+    val checkedIngs: Map<String, Set<Int>> = emptyMap(),
+    val libraryGridMode: Boolean = false,
+    val librarySortOrder: LibrarySortOrder = LibrarySortOrder.RECENT
+)
+
+data class ParsedRecipeResult(
+    val recipe: Recipe,
+    val unrecognizedIngredients: List<String> = emptyList()
 )
 
 fun formatScaledAmount(amount: Double?, factor: Double): String {
     if (amount == null || amount.isNaN()) return ""
     val value = amount * factor
     return when {
-        abs(value - 0.5) < 0.05 -> "½"
-        abs(value - 0.25) < 0.05 -> "¼"
-        abs(value - 0.75) < 0.05 -> "¾"
-        abs(value - 1.5) < 0.05 -> "1½"
+        abs(value - 0.25) < 0.04 -> "¼"
+        abs(value - (1.0 / 3.0)) < 0.04 -> "⅓"
+        abs(value - 0.5) < 0.04 -> "½"
+        abs(value - (2.0 / 3.0)) < 0.04 -> "⅔"
+        abs(value - 0.75) < 0.04 -> "¾"
+        abs(value - 1.5) < 0.04 -> "1½"
         value >= 10.0 -> value.roundToInt().toString()
         else -> {
             val rounded = (value * 10.0).roundToInt() / 10.0
@@ -75,6 +121,17 @@ fun formatScaledAmount(amount: Double?, factor: Double): String {
     }
 }
 
+fun formatIngredientQuantity(ing: Ingredient, factor: Double = 1.0): String {
+    val minStr = formatScaledAmount(ing.amount, factor)
+    val maxStr = formatScaledAmount(ing.maxAmount, factor)
+    val amountPart = when {
+        minStr.isNotEmpty() && maxStr.isNotEmpty() -> "$minStr–$maxStr"
+        minStr.isNotEmpty() -> minStr
+        else -> ""
+    }
+    return listOf(amountPart, ing.unit).filter { it.isNotBlank() }.joinToString(" ")
+}
+
 fun formatClock(seconds: Int): String {
     val s = seconds.coerceAtLeast(0)
     val m = s / 60
@@ -82,10 +139,33 @@ fun formatClock(seconds: Int): String {
     return "%02d:%02d".format(m, r)
 }
 
+fun formatDurationShort(seconds: Int): String {
+    val s = seconds.coerceAtLeast(0)
+    return if (s < 60) "$s sec" else if (s % 60 == 0) "${s / 60} min" else "${s / 60}m ${s % 60}s"
+}
+
+private const val NUM_TOKEN = """(?:\d+\s+[½¼¾⅓⅔⅛]|\d+[½¼¾⅓⅔⅛]|\d+\s+\d+/\d+|\d+/\d+|\d+(?:[.,]\d+)?|[½¼¾⅓⅔⅛])"""
+
+private val UNIT_LIST = listOf(
+    "cucchiaini", "cucchiaino", "cucchiai", "cucchiaio",
+    "bicchieri", "bicchiere", "mazzetti", "mazzetto",
+    "spicchi", "spicchio", "rametti", "rametto",
+    "filetti", "filetto", "vasetti", "vasetto",
+    "bustine", "bustina", "scatole", "scatola",
+    "lattine", "lattina", "pizzichi", "pizzico",
+    "ciuffi", "ciuffo", "foglie", "foglia",
+    "tazze", "tazza", "fette", "fetta",
+    "pezzi", "pezzo", "prese", "presa",
+    "latta", "pz", "kg", "mg", "gr", "ml", "cl", "dl", "lt", "g", "l"
+).joinToString("|")
+
 private val ING_REGEX = Regex(
-    """^(\d+(?:[.,]\d+)?|½|¼)\s*(g|kg|ml|l|cl|cucchiai|cucchiaio|cucchiaini|cucchiaino|rametti|rametto|spicchi|spicchio|foglie|filetti|presa|pizzico)?\s+(.*)$""",
+    """^($NUM_TOKEN)(?:\s*[-–—]\s*($NUM_TOKEN))?\s*(?:(?:di\s+)?($UNIT_LIST)(?=\s|$|\.))?\.?\s+(.*)$""",
     RegexOption.IGNORE_CASE
 )
+
+private val QB_PREFIX_REGEX = Regex("""^(?:q\.?\s*b\.?|quanto\s+basta)\s+(?:di\s+)?(.+)$""", RegexOption.IGNORE_CASE)
+private val QB_SUFFIX_REGEX = Regex("""^(.+?)\s*(?:,\s*|\s+)(?:q\.?\s*b\.?|quanto\s+basta)\.?$""", RegexOption.IGNORE_CASE)
 
 private val BRACKET_TIMER_REGEX = Regex(
     """\[timer:\s*(\d+)\s*(minuti|minuto|min|secondi|sec)\]""",
@@ -97,19 +177,70 @@ private val NATURAL_TIMER_REGEX = Regex(
     RegexOption.IGNORE_CASE
 )
 
+private fun parseFractionToken(raw: String): Double? {
+    val s = raw.trim()
+    val unicodeMap = mapOf(
+        '½' to 0.5,
+        '¼' to 0.25,
+        '¾' to 0.75,
+        '⅓' to 1.0 / 3.0,
+        '⅔' to 2.0 / 3.0,
+        '⅛' to 0.125
+    )
+    if (s.length == 1 && s[0] in unicodeMap) return unicodeMap[s[0]]
+
+    // Mixed unicode like "1½" or "1 ½"
+    val mixedUnicode = Regex("""^(\d+)\s*([½¼¾⅓⅔⅛])$""").matchEntire(s)
+    if (mixedUnicode != null) {
+        val whole = mixedUnicode.groupValues[1].toDoubleOrNull() ?: return null
+        val frac = unicodeMap[mixedUnicode.groupValues[2][0]] ?: return null
+        return whole + frac
+    }
+
+    // Mixed ASCII fraction like "1 1/2"
+    val mixedAscii = Regex("""^(\d+)\s+(\d+)/(\d+)$""").matchEntire(s)
+    if (mixedAscii != null) {
+        val whole = mixedAscii.groupValues[1].toDoubleOrNull() ?: return null
+        val num = mixedAscii.groupValues[2].toDoubleOrNull() ?: return null
+        val den = mixedAscii.groupValues[3].toDoubleOrNull()?.takeIf { it != 0.0 } ?: return null
+        return whole + (num / den)
+    }
+
+    // Simple ASCII fraction like "3/4"
+    val asciiFrac = Regex("""^(\d+)/(\d+)$""").matchEntire(s)
+    if (asciiFrac != null) {
+        val num = asciiFrac.groupValues[1].toDoubleOrNull() ?: return null
+        val den = asciiFrac.groupValues[2].toDoubleOrNull()?.takeIf { it != 0.0 } ?: return null
+        return num / den
+    }
+
+    return s.replace(',', '.').toDoubleOrNull()
+}
+
 fun parseIngredientLine(rawLine: String): Ingredient {
     val clean = rawLine.replace(Regex("""^[-*•]\s*"""), "").replace("**", "").trim()
+    if (clean.isEmpty()) return Ingredient(name = "")
+
+    // Handle "q.b. sale" or "sale q.b."
+    QB_PREFIX_REGEX.matchEntire(clean)?.let { m ->
+        return Ingredient(amount = null, unit = "q.b.", name = m.groupValues[1].trim())
+    }
+    QB_SUFFIX_REGEX.matchEntire(clean)?.let { m ->
+        return Ingredient(amount = null, unit = "q.b.", name = m.groupValues[1].trim().trimEnd(','))
+    }
+
     val match = ING_REGEX.find(clean)
     return if (match != null) {
-        val rawNum = match.groupValues[1]
-        val amount = when (rawNum) {
-            "½" -> 0.5
-            "¼" -> 0.25
-            else -> rawNum.replace(',', '.').toDoubleOrNull()
+        val amount = parseFractionToken(match.groupValues[1])
+        val maxAmount = match.groupValues[2].takeIf { it.isNotBlank() }?.let { parseFractionToken(it) }
+        val unit = match.groupValues[3].trim()
+        val rawName = match.groupValues[4].trim()
+        val name = rawName.replace(Regex("""^(?:di|d['’])\s*""", RegexOption.IGNORE_CASE), "").trim()
+        if (name.isEmpty()) {
+            Ingredient(amount = null, unit = "", name = clean)
+        } else {
+            Ingredient(amount = amount, unit = unit, name = name, maxAmount = maxAmount)
         }
-        val unit = match.groupValues[2]
-        val name = match.groupValues[3].replace(Regex("""^di\s+""", RegexOption.IGNORE_CASE), "").trim()
-        Ingredient(amount = amount, unit = unit, name = name)
     } else {
         Ingredient(amount = null, unit = "", name = clean)
     }
@@ -142,22 +273,34 @@ fun parseStepLine(rawLine: String, ingredients: List<Ingredient>, existingNote: 
     return RecipeStep(text = cleanStep, durationSec = durationSec, ingIndices = linked, note = existingNote)
 }
 
-fun parseLLMRecipe(raw: String): Recipe? {
+private fun parseTimeFromText(text: String): Int? {
+    val low = text.lowercase()
+    // Match "1 ora e 20 min" or "1h 30m" or "1 ora"
+    val hoursAndMin = Regex("""(\d+)\s*(?:ore|ora|h\b)(?:\s*(?:e\s*)?(\d+)\s*(?:minuti|minuto|min|m\b))?""")
+        .find(low)
+    if (hoursAndMin != null) {
+        val h = hoursAndMin.groupValues[1].toIntOrNull() ?: 0
+        val m = hoursAndMin.groupValues[2].toIntOrNull() ?: 0
+        val total = h * 60 + m
+        if (total > 0) return total.coerceIn(5, 480)
+    }
+    val minsOnly = Regex("""(\d+)\s*(?:minuti|minuto|min\b)""").find(low)
+    if (minsOnly != null) {
+        val m = minsOnly.groupValues[1].toIntOrNull()
+        if (m != null) return m.coerceIn(5, 480)
+    }
+    return null
+}
+
+fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
     val lines = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
     if (lines.size < 3) return null
 
     var title = lines[0].replace(Regex("""^#+\s*"""), "").replace("**", "").trim()
     if (title.length > 56) title = title.take(53) + "…"
 
-    val lowerAll = raw.lowercase()
-    val servings = Regex("""(?:porzioni|persone|per)\s*:?\s*(\d+)""")
-        .find(lowerAll)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, 16) ?: 2
-    val timeMin = Regex("""(\d+)\s*(?:minuti|min\b)""")
-        .find(lowerAll)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(5, 240) ?: 20
-    val explicitCategory = Regex("""categoria\s*:\s*(primi|secondi|dolci)""", RegexOption.IGNORE_CASE)
-        .find(raw)?.groupValues?.get(1)?.lowercase()?.replaceFirstChar { it.uppercase() }
-
-    var mode = "none"
+    var mode = "header"
+    val headerLines = mutableListOf<String>()
     val rawIngredients = mutableListOf<String>()
     val rawSteps = mutableListOf<String>()
 
@@ -172,7 +315,11 @@ fun parseLLMRecipe(raw: String): Recipe? {
             mode = "step"
             continue
         }
-        if (low.startsWith("porzioni:") || low.startsWith("per ") && low.contains("min")) {
+        if (low.startsWith("porzioni:") || low.startsWith("tempo:") || low.startsWith("categoria:") ||
+            low.startsWith("tag:") || low.startsWith("tags:") ||
+            (low.startsWith("per ") && low.contains("min"))
+        ) {
+            headerLines += line
             continue
         }
 
@@ -180,20 +327,55 @@ fun parseLLMRecipe(raw: String): Recipe? {
             rawIngredients += line
         } else if (mode == "step" || Regex("""^\d+[.)]\s+""").containsMatchIn(line)) {
             rawSteps += line
+        } else if (mode == "header") {
+            headerLines += line
         }
     }
 
     if (rawIngredients.isEmpty() || rawSteps.isEmpty()) return null
 
+    val headerBlock = (listOf(lines[0]) + headerLines).joinToString("\n")
+    val headerLower = headerBlock.lowercase()
+
+    val servings = Regex("""(?:porzioni|persone|per)\s*:?\s*(\d+)""")
+        .find(headerLower)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, 16)
+        ?: Regex("""(?:porzioni|persone)\s*:?\s*(\d+)""")
+            .find(raw.lowercase())?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, 16)
+        ?: 2
+
+    // Priority 1: explicit "Tempo: ..." label in header
+    val explicitTempoSegment = Regex("""tempo(?:\s+totale)?\s*:\s*([^|\n]+)""", RegexOption.IGNORE_CASE)
+        .find(headerBlock)?.groupValues?.get(1)
+    // Priority 2: any time expression in header lines (never in step text like "marina 30 min")
+    val timeMin = explicitTempoSegment?.let { parseTimeFromText(it) }
+        ?: headerLines.firstNotNullOfOrNull { parseTimeFromText(it) }
+        ?: 20
+
+    val explicitCategory = Regex("""categoria\s*:\s*(primi|secondi|dolci)""", RegexOption.IGNORE_CASE)
+        .find(headerBlock)?.groupValues?.get(1)?.lowercase()?.replaceFirstChar { it.uppercase() }
+
+    val parsedTags = Regex("""tags?\s*:\s*([^|\n]+)""", RegexOption.IGNORE_CASE)
+        .find(headerBlock)?.groupValues?.get(1)
+        ?.split(",", ";", "#")
+        ?.map { it.trim().lowercase() }
+        ?.filter { it.isNotEmpty() }
+        ?.distinct()
+        ?: emptyList()
+
     val ingredients = rawIngredients.map { parseIngredientLine(it) }
+    val unrecognized = rawIngredients.zip(ingredients).mapNotNull { (rawLine, ing) ->
+        if (ing.amount == null && ing.unit.isBlank()) rawLine.replace(Regex("""^[-*•]\s*"""), "").trim() else null
+    }
     val steps = rawSteps.map { parseStepLine(it, ingredients) }
+
+    val titleAndIngLower = (title + " " + ingredients.joinToString(" ") { it.name }).lowercase()
     val inferredCat = explicitCategory ?: when {
-        Regex("""torta|dolce|biscott|crema|cioccolat|tiramis""").containsMatchIn(lowerAll) -> "Dolci"
-        Regex("""pollo|salmone|carne|pesce|bistecca""").containsMatchIn(lowerAll) -> "Secondi"
+        Regex("""torta|dolce|biscott|cioccolat|tiramis|mousse|crostata|budino|cheesecake""").containsMatchIn(titleAndIngLower) -> "Dolci"
+        Regex("""pollo|salmone|carne|pesce|bistecca|tacchino|manzo|maiale|orata|branzino|polpette""").containsMatchIn(titleAndIngLower) -> "Secondi"
         else -> "Primi"
     }
 
-    return Recipe(
+    val recipe = Recipe(
         id = "llm_${System.currentTimeMillis()}",
         title = title,
         category = inferredCat,
@@ -204,8 +386,121 @@ fun parseLLMRecipe(raw: String): Recipe? {
         photo = null,
         note = "",
         ingredients = ingredients,
-        steps = steps
+        steps = steps,
+        tags = parsedTags,
+        createdAt = System.currentTimeMillis()
     )
+    return ParsedRecipeResult(recipe = recipe, unrecognizedIngredients = unrecognized)
+}
+
+fun parseLLMRecipe(raw: String): Recipe? = parseLLMRecipeDetailed(raw)?.recipe
+
+fun toFogliaMarkdown(recipe: Recipe, includeNotes: Boolean = false): String {
+    val sb = StringBuilder()
+    sb.appendLine("# ${recipe.title}")
+    val metaParts = mutableListOf(
+        "Porzioni: ${recipe.baseServings}",
+        "Tempo: ${recipe.timeMin} min",
+        "Categoria: ${recipe.category}"
+    )
+    if (recipe.tags.isNotEmpty()) {
+        metaParts += "Tag: ${recipe.tags.joinToString(", ")}"
+    }
+    sb.appendLine(metaParts.joinToString(" | "))
+    sb.appendLine()
+
+    if (includeNotes && recipe.note.isNotBlank()) {
+        sb.appendLine("> Nota: ${recipe.note}")
+        sb.appendLine()
+    }
+
+    sb.appendLine("## Ingredienti")
+    recipe.ingredients.forEach { ing ->
+        val qty = formatIngredientQuantity(ing, 1.0)
+        if (qty.isNotBlank()) {
+            sb.appendLine("- $qty ${ing.name}")
+        } else {
+            sb.appendLine("- ${ing.name}")
+        }
+    }
+    sb.appendLine()
+
+    sb.appendLine("## Preparazione")
+    recipe.steps.forEachIndexed { idx, step ->
+        val timerSuffix = step.durationSec?.let { sec ->
+            if (sec >= 60 && sec % 60 == 0) " [timer: ${sec / 60} min]" else " [timer: $sec sec]"
+        }.orEmpty()
+        sb.appendLine("${idx + 1}. ${step.text}$timerSuffix")
+        if (includeNotes && step.note.isNotBlank()) {
+            sb.appendLine("   _Nota: ${step.note}_")
+        }
+    }
+    return sb.toString().trimEnd()
+}
+
+fun createRecipeCopy(original: Recipe, nowMs: Long = System.currentTimeMillis()): Recipe {
+    val baseTitle = original.title.removeSuffix(" (copia)")
+    return original.copy(
+        id = "copy_${nowMs}_${(100..999).random()}",
+        title = "$baseTitle (copia)",
+        favorite = false,
+        createdAt = nowMs,
+        lastCookedAt = null,
+        cookedCount = 0
+    )
+}
+
+fun normalizeShoppingKey(name: String, unit: String): Pair<String, String> {
+    return name.trim().lowercase() to unit.trim().lowercase()
+}
+
+fun mergeShoppingItems(existing: List<ShoppingItem>, incoming: List<ShoppingItem>): List<ShoppingItem> {
+    val result = existing.toMutableList()
+    for (item in incoming) {
+        val key = normalizeShoppingKey(item.name, item.unit)
+        val idx = result.indexOfFirst { normalizeShoppingKey(it.name, it.unit) == key }
+        if (idx >= 0) {
+            val prev = result[idx]
+            val mergedAmount = when {
+                prev.amount != null && item.amount != null -> prev.amount + item.amount
+                else -> prev.amount ?: item.amount
+            }
+            val mergedMax = when {
+                prev.maxAmount != null && item.maxAmount != null -> prev.maxAmount + item.maxAmount
+                prev.maxAmount != null && item.amount != null -> prev.maxAmount + item.amount
+                prev.amount != null && item.maxAmount != null -> prev.amount + item.maxAmount
+                else -> prev.maxAmount ?: item.maxAmount
+            }
+            result[idx] = prev.copy(
+                amount = mergedAmount,
+                maxAmount = mergedMax,
+                checked = false
+            )
+        } else {
+            result.add(item)
+        }
+    }
+    return result
+}
+
+fun formatShoppingListText(items: List<ShoppingItem>): String {
+    if (items.isEmpty()) return ""
+    return buildString {
+        appendLine("Lista della spesa — Foglia")
+        appendLine()
+        items.forEach { item ->
+            val mark = if (item.checked) "[x]" else "[ ]"
+            val qty = formatIngredientQuantity(
+                Ingredient(amount = item.amount, unit = item.unit, name = item.name, maxAmount = item.maxAmount),
+                1.0
+            )
+            if (qty.isNotBlank()) {
+                appendLine("$mark $qty ${item.name}")
+            } else {
+                appendLine("$mark ${item.name}")
+            }
+        }
+    }.trimEnd()
 }
 
 fun buildPromptTemplate(isSystemMode: Boolean): String {
@@ -261,6 +556,8 @@ val INITIAL_RECIPES: List<Recipe> = listOf(
         favorite = true,
         photo = "drawable:cacio_pepe",
         note = "Usa padella di acciaio o ferro: trattiene meglio il calore della mantecatura.",
+        tags = listOf("veloce", "vegetariano"),
+        createdAt = 4L,
         ingredients = listOf(
             Ingredient(200.0, "g", "Spaghettoni trafilati al bronzo"),
             Ingredient(140.0, "g", "Pecorino Romano DOP grattugiato fine"),
@@ -304,6 +601,8 @@ val INITIAL_RECIPES: List<Recipe> = listOf(
         baseServings = 2,
         favorite = false,
         photo = "drawable:salmone_miso",
+        tags = listOf("veloce", "forno"),
+        createdAt = 3L,
         ingredients = listOf(
             Ingredient(2.0, "filetti", "Salmone fresco con pelle"),
             Ingredient(2.0, "cucchiai", "Pasta di miso bianco"),
@@ -339,6 +638,8 @@ val INITIAL_RECIPES: List<Recipe> = listOf(
         baseServings = 4,
         favorite = true,
         photo = "drawable:zuppa_lenticchie",
+        tags = listOf("vegetariano", "comfort"),
+        createdAt = 2L,
         ingredients = listOf(
             Ingredient(280.0, "g", "Lenticchie rosse decorticate"),
             Ingredient(1.0, "", "Cipolla dorata tritata fine"),
@@ -379,6 +680,8 @@ val INITIAL_RECIPES: List<Recipe> = listOf(
         baseServings = 4,
         favorite = false,
         photo = null,
+        tags = listOf("veloce", "ospiti"),
+        createdAt = 1L,
         ingredients = listOf(
             Ingredient(250.0, "g", "Mascarpone freddo"),
             Ingredient(2.0, "", "Tuorli freschissimi"),

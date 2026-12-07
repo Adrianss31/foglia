@@ -19,10 +19,20 @@ class FogliaRepository(private val context: Context) {
     private val json = Json {
         prettyPrint = true
         ignoreUnknownKeys = true
+        encodeDefaults = true
     }
 
     private val storageFile: File
         get() = File(context.filesDir, "foglia_recipes.json")
+
+    private val prefsFile: File
+        get() = File(context.filesDir, "foglia_prefs.json")
+
+    private val shoppingFile: File
+        get() = File(context.filesDir, "foglia_shopping.json")
+
+    private val timersFile: File
+        get() = File(context.filesDir, "foglia_timers.json")
 
     private val photosDir: File
         get() = File(context.filesDir, "photos").apply { mkdirs() }
@@ -42,6 +52,51 @@ class FogliaRepository(private val context: Context) {
     suspend fun saveRecipes(recipes: List<Recipe>) = withContext(Dispatchers.IO) {
         runCatching {
             storageFile.writeText(json.encodeToString(recipes))
+        }
+    }
+
+    suspend fun loadPrefs(): FogliaUserPrefs = withContext(Dispatchers.IO) {
+        if (!prefsFile.exists()) return@withContext FogliaUserPrefs()
+        runCatching {
+            json.decodeFromString<FogliaUserPrefs>(prefsFile.readText())
+        }.getOrElse {
+            FogliaUserPrefs()
+        }
+    }
+
+    suspend fun savePrefs(prefs: FogliaUserPrefs) = withContext(Dispatchers.IO) {
+        runCatching {
+            prefsFile.writeText(json.encodeToString(prefs))
+        }
+    }
+
+    suspend fun loadShoppingList(): List<ShoppingItem> = withContext(Dispatchers.IO) {
+        if (!shoppingFile.exists()) return@withContext emptyList()
+        runCatching {
+            json.decodeFromString<List<ShoppingItem>>(shoppingFile.readText())
+        }.getOrElse {
+            emptyList()
+        }
+    }
+
+    suspend fun saveShoppingList(items: List<ShoppingItem>) = withContext(Dispatchers.IO) {
+        runCatching {
+            shoppingFile.writeText(json.encodeToString(items))
+        }
+    }
+
+    fun loadTimersSync(): List<ActiveTimer> {
+        if (!timersFile.exists()) return emptyList()
+        return runCatching {
+            json.decodeFromString<List<ActiveTimer>>(timersFile.readText())
+        }.getOrElse {
+            emptyList()
+        }
+    }
+
+    fun saveTimersSync(timers: List<ActiveTimer>) {
+        runCatching {
+            timersFile.writeText(json.encodeToString(timers))
         }
     }
 

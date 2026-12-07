@@ -1,15 +1,19 @@
 package io.github.adrianss31.foglia.ui
 
 import android.app.Application
-import android.media.AudioManager
-import android.media.ToneGenerator
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.adrianss31.foglia.data.ActiveTimer
 import io.github.adrianss31.foglia.data.FogliaRepository
+import io.github.adrianss31.foglia.data.FogliaUserPrefs
+import io.github.adrianss31.foglia.data.LibrarySortOrder
 import io.github.adrianss31.foglia.data.Recipe
-import kotlinx.coroutines.delay
+import io.github.adrianss31.foglia.data.ShoppingItem
+import io.github.adrianss31.foglia.data.createRecipeCopy
+import io.github.adrianss31.foglia.data.formatDurationShort
+import io.github.adrianss31.foglia.data.mergeShoppingItems
+import io.github.adrianss31.foglia.timer.TimerManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,13 +22,13 @@ import kotlinx.coroutines.launch
 
 class FogliaViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val repo = FogliaRepository(application.applicationContext)
+    private val appCtx = application.applicationContext
+    private val repo = FogliaRepository(appCtx)
 
     private val _recipes = MutableStateFlow<List<Recipe>>(emptyList())
     val recipes: StateFlow<List<Recipe>> = _recipes.asStateFlow()
 
-    private val _timers = MutableStateFlow<List<ActiveTimer>>(emptyList())
-    val timers: StateFlow<List<ActiveTimer>> = _timers.asStateFlow()
+    val timers: StateFlow<List<ActiveTimer>> = TimerManager.timers
 
     private val _servingsMap = MutableStateFlow<Map<String, Int>>(emptyMap())
     val servingsMap: StateFlow<Map<String, Int>> = _servingsMap.asStateFlow()
@@ -35,6 +39,15 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     private val _darkThemeOverride = MutableStateFlow<Boolean?>(null)
     val darkThemeOverride: StateFlow<Boolean?> = _darkThemeOverride.asStateFlow()
 
+    private val _libraryGridMode = MutableStateFlow(false)
+    val libraryGridMode: StateFlow<Boolean> = _libraryGridMode.asStateFlow()
+
+    private val _librarySortOrder = MutableStateFlow(LibrarySortOrder.RECENT)
+    val librarySortOrder: StateFlow<LibrarySortOrder> = _librarySortOrder.asStateFlow()
+
+    private val _shoppingItems = MutableStateFlow<List<ShoppingItem>>(emptyList())
+    val shoppingItems: StateFlow<List<ShoppingItem>> = _shoppingItems.asStateFlow()
+
     private val _incomingSharedText = MutableStateFlow<String?>(null)
     val incomingSharedText: StateFlow<String?> = _incomingSharedText.asStateFlow()
 
@@ -42,54 +55,54 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
     init {
+        TimerManager.ensureInitialized(appCtx)
+        viewModelScope.launch {
+            val prefs = repo.loadPrefs()
+            _darkThemeOverride.value = prefs.darkThemeOverride
+            _servingsMap.value = prefs.servingsMap
+            _checkedIngs.value = prefs.checkedIngs
+            _libraryGridMode.value = prefs.libraryGridMode
+            _librarySortOrder.value = prefs.librarySortOrder
+        }
+        viewModelScope.launch {
+            _shoppingItems.value = repo.loadShoppingList()
+        }
         viewModelScope.launch {
             val loaded = repo.loadRecipes()
             _recipes.value = loaded
-            // Pre-warm thumbnails off the main thread so Library scrolls at 120Hz immediately
             loaded.forEach { r ->
                 val ref = r.photo
                 if (ref != null) {
-                    launch { FogliaRepository.loadPhotoBitmap(application.applicationContext, ref, 220) }
+                    launch { FogliaRepository.loadPhotoBitmap(appCtx, ref, 220) }
                 }
             }
         }
-        startTimerTicker()
-    }
-
-    private fun startTimerTicker() {
         viewModelScope.launch {
-            while (true) {
-                delay(1000L)
-                var finishedLabel: String? = null
-                _timers.update { list ->
-                    if (list.none { it.running && !it.finished }) return@update list
-                    list.map { t ->
-                        if (t.running && !t.finished) {
-                            val next = (t.remainingSec - 1).coerceAtLeast(0)
-                            if (next == 0) {
-                                finishedLabel = t.label
-                                t.copy(remainingSec = 0, running = false, finished = true)
-                            } else {
-                                t.copy(remainingSec = next)
-                            }
-                        } else {
-                            t
-                        }
-                    }
-                }
-                if (finishedLabel != null) {
-                    playTimerChime()
-                    showSnackbar("Timer scaduto: $finishedLabel")
-                }
+            TimerManager.expiredEvents.collect { finished ->
+                showSnackbar("Timer scaduto: ${finished.label}")
             }
         }
     }
 
-    private fun playTimerChime() {
-        runCatching {
-            val tone = ToneGenerator(AudioManager.STREAM_ALARM, 90)
-            tone.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 600)
-        }
+    private fun persistPrefs() {
+        val snapshot = FogliaUserPrefs(
+            darkThemeOverride = _darkThemeOverride.value,
+            servingsMap = _servingsMap.value,
+            checkedIngs = _checkedIngs.value,
+            libraryGridMode = _libraryGridMode.value,
+            librarySortOrder = _librarySortOrder.value
+        )
+        viewModelScope.launch { repo.savePrefs(snapshot) }
+    }
+
+    private fun persistRecipes(updated: List<Recipe>) {
+        _recipes.value = updated
+        viewModelScope.launch { repo.saveRecipes(updated) }
+    }
+
+    private fun persistShopping(updated: List<ShoppingItem>) {
+        _shoppingItems.value = updated
+        viewModelScope.launch { repo.saveShoppingList(updated) }
     }
 
     fun showSnackbar(msg: String) {
@@ -112,33 +125,58 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun toggleDarkTheme(currentDark: Boolean) {
         _darkThemeOverride.value = !currentDark
+        persistPrefs()
     }
 
-    private fun persist(updated: List<Recipe>) {
-        _recipes.value = updated
-        viewModelScope.launch { repo.saveRecipes(updated) }
+    fun toggleLibraryGridMode() {
+        _libraryGridMode.update { !it }
+        persistPrefs()
+    }
+
+    fun setLibrarySortOrder(order: LibrarySortOrder) {
+        _librarySortOrder.value = order
+        persistPrefs()
     }
 
     fun addRecipe(recipe: Recipe) {
-        persist(listOf(recipe) + _recipes.value)
-        showSnackbar("Salvata: ${recipe.title}")
+        val withTimestamp = if (recipe.createdAt == 0L) recipe.copy(createdAt = System.currentTimeMillis()) else recipe
+        persistRecipes(listOf(withTimestamp) + _recipes.value)
+        showSnackbar("Salvata: ${withTimestamp.title}")
     }
 
     fun updateRecipe(updated: Recipe) {
         val next = _recipes.value.map { if (it.id == updated.id) updated else it }
-        persist(next)
+        persistRecipes(next)
         _servingsMap.update { it - updated.id }
+        persistPrefs()
         showSnackbar("Ricetta aggiornata")
     }
 
     fun deleteRecipe(recipeId: String) {
-        if (_recipes.value.size <= 1) {
-            showSnackbar("Mantieni almeno una ricetta in libreria")
-            return
-        }
         val target = _recipes.value.firstOrNull { it.id == recipeId }
-        persist(_recipes.value.filterNot { it.id == recipeId })
+        persistRecipes(_recipes.value.filterNot { it.id == recipeId })
+        _servingsMap.update { it - recipeId }
+        _checkedIngs.update { it - recipeId }
+        persistPrefs()
         if (target != null) showSnackbar("Eliminata: ${target.title}")
+    }
+
+    fun duplicateRecipe(recipeId: String): Recipe? {
+        val original = _recipes.value.firstOrNull { it.id == recipeId } ?: return null
+        val copy = createRecipeCopy(original)
+        persistRecipes(listOf(copy) + _recipes.value)
+        showSnackbar("Duplicata: ${copy.title}")
+        return copy
+    }
+
+    fun markRecipeCooked(recipeId: String) {
+        val now = System.currentTimeMillis()
+        val next = _recipes.value.map { r ->
+            if (r.id == recipeId) {
+                r.copy(lastCookedAt = now, cookedCount = r.cookedCount + 1)
+            } else r
+        }
+        persistRecipes(next)
     }
 
     fun toggleFavorite(recipeId: String) {
@@ -149,7 +187,7 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
                 it.copy(favorite = nowFav)
             } else it
         }
-        persist(next)
+        persistRecipes(next)
         showSnackbar(if (nowFav) "Aggiunta alle preferite" else "Rimossa dalle preferite")
     }
 
@@ -158,7 +196,7 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         val next = _recipes.value.map {
             if (it.id == recipeId) it.copy(note = clean) else it
         }
-        persist(next)
+        persistRecipes(next)
         showSnackbar(if (clean.isNotEmpty()) "Nota salvata" else "Nota rimossa")
     }
 
@@ -172,7 +210,7 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
                 r.copy(steps = updatedSteps)
             } else r
         }
-        persist(next)
+        persistRecipes(next)
         showSnackbar(if (clean.isNotEmpty()) "Nota passo salvata" else "Nota passo rimossa")
     }
 
@@ -183,7 +221,7 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
                 val next = _recipes.value.map {
                     if (it.id == recipeId) it.copy(photo = savedPath) else it
                 }
-                persist(next)
+                persistRecipes(next)
                 showSnackbar("Foto aggiornata")
             } else {
                 showSnackbar("Impossibile caricare la foto")
@@ -195,6 +233,7 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         val current = _servingsMap.value[recipe.id] ?: recipe.baseServings
         val next = (current + delta).coerceIn(1, 16)
         _servingsMap.update { it + (recipe.id to next) }
+        persistPrefs()
     }
 
     fun toggleIngredientChecked(recipeId: String, index: Int) {
@@ -203,40 +242,86 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
             val updated = if (index in current) current - index else current + index
             map + (recipeId to updated)
         }
+        persistPrefs()
     }
 
-    fun startTimer(seconds: Int, label: String) {
-        val id = "t_${System.currentTimeMillis()}_${(100..999).random()}"
-        val timer = ActiveTimer(id = id, label = label, totalSec = seconds, remainingSec = seconds)
-        _timers.update { listOf(timer) + it }
-        showSnackbar("Timer avviato: ${seconds / 60} min")
+    fun resetRecipeProgress(recipeId: String) {
+        _servingsMap.update { it - recipeId }
+        _checkedIngs.update { it - recipeId }
+        persistPrefs()
+        showSnackbar("Porzioni e spunte ripristinate")
+    }
+
+    // Shopping list (#6)
+    fun addRecipeIngredientsToShopping(recipe: Recipe, selectedIndices: Set<Int>, currentServings: Int) {
+        if (selectedIndices.isEmpty()) return
+        val factor = currentServings.toDouble() / recipe.baseServings.coerceAtLeast(1)
+        val now = System.currentTimeMillis()
+        val incoming = selectedIndices.sorted().mapIndexedNotNull { i, idx ->
+            val ing = recipe.ingredients.getOrNull(idx) ?: return@mapIndexedNotNull null
+            ShoppingItem(
+                id = "shop_${now}_${i}_${(100..999).random()}",
+                name = ing.name,
+                amount = ing.amount?.let { it * factor },
+                maxAmount = ing.maxAmount?.let { it * factor },
+                unit = ing.unit,
+                checked = false,
+                recipeTitle = recipe.title
+            )
+        }
+        val merged = mergeShoppingItems(_shoppingItems.value, incoming)
+        persistShopping(merged)
+        showSnackbar("Aggiunti ${incoming.size} ingredienti alla lista spesa")
+    }
+
+    fun toggleShoppingItem(id: String) {
+        val next = _shoppingItems.value.map { if (it.id == id) it.copy(checked = !it.checked) else it }
+        persistShopping(next)
+    }
+
+    fun removeShoppingItem(id: String) {
+        persistShopping(_shoppingItems.value.filterNot { it.id == id })
+    }
+
+    fun clearCheckedShoppingItems() {
+        val remaining = _shoppingItems.value.filterNot { it.checked }
+        persistShopping(remaining)
+        showSnackbar("Voci spuntate rimosse")
+    }
+
+    fun clearAllShoppingItems() {
+        persistShopping(emptyList())
+        showSnackbar("Lista della spesa svuotata")
+    }
+
+    // Timers (#1, #14)
+    fun startTimer(seconds: Int, label: String, recipeId: String? = null, stepIndex: Int? = null) {
+        TimerManager.startTimer(appCtx, seconds, label, recipeId, stepIndex)
+        showSnackbar("Timer avviato: ${formatDurationShort(seconds)}")
     }
 
     fun toggleTimer(id: String) {
-        _timers.update { list ->
-            list.map { if (it.id == id && !it.finished) it.copy(running = !it.running) else it }
-        }
+        TimerManager.toggleTimer(appCtx, id)
     }
 
     fun addMinuteToTimer(id: String) {
-        _timers.update { list ->
-            list.map {
-                if (it.id == id) it.copy(remainingSec = it.remainingSec + 60, finished = false, running = true)
-                else it
-            }
-        }
+        TimerManager.addMinute(appCtx, id)
     }
 
     fun removeTimer(id: String) {
-        _timers.update { it.filterNot { t -> t.id == id } }
+        TimerManager.removeTimer(appCtx, id)
+    }
+
+    fun dismissTimerPrompt(id: String) {
+        TimerManager.dismissPrompt(appCtx, id)
     }
 
     fun exportBackupJson(): String = repo.exportBackupJson(_recipes.value)
 
     fun importBackupJson(raw: String) {
         val parsed = repo.parseBackupJson(raw)
-        if (!parsed.isNullOrEmpty()) {
-            persist(parsed)
+        if (parsed != null) {
+            persistRecipes(parsed)
             showSnackbar("Backup ripristinato (${parsed.size} ricette)")
         } else {
             showSnackbar("File backup non valido")

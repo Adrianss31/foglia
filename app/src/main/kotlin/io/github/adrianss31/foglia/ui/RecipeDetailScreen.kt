@@ -1,0 +1,557 @@
+package io.github.adrianss31.foglia.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddShoppingCart
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Restaurant
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.adrianss31.foglia.data.Recipe
+import io.github.adrianss31.foglia.data.formatDurationShort
+import io.github.adrianss31.foglia.data.formatIngredientQuantity
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun RecipeDetailScreen(
+    recipe: Recipe,
+    isDark: Boolean,
+    currentServings: Int,
+    checkedIndices: Set<Int>,
+    onBack: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onOpenEdit: () -> Unit,
+    onDuplicate: () -> Unit,
+    onOpenShare: () -> Unit,
+    onOpenAddToShopping: () -> Unit,
+    onMarkCooked: () -> Unit,
+    onResetProgress: () -> Unit,
+    onPickPhoto: () -> Unit,
+    onEditRecipeNote: () -> Unit,
+    onEditStepNote: (Int) -> Unit,
+    onAdjustServings: (Int) -> Unit,
+    onToggleIngredient: (Int) -> Unit,
+    onStartTimer: (Int, String, Int) -> Unit,
+    onStartCook: () -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val factor = currentServings.toDouble() / recipe.baseServings.coerceAtLeast(1)
+    var showOverflow by remember { mutableStateOf(false) }
+    val lastCookedLabel = remember(recipe.lastCookedAt) { formatLastCookedDate(recipe.lastCookedAt) }
+    val hasProgress = currentServings != recipe.baseServings || checkedIndices.isNotEmpty()
+
+    Box(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Top Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Indietro")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onOpenShare) {
+                        Icon(Icons.Rounded.Share, contentDescription = "Condividi ricetta")
+                    }
+                    IconButton(onClick = onOpenEdit) {
+                        Icon(Icons.Rounded.Edit, contentDescription = "Modifica rapida")
+                    }
+                    IconButton(onClick = onToggleFavorite) {
+                        Icon(
+                            if (recipe.favorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                            contentDescription = "Preferita",
+                            tint = if (recipe.favorite) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Box {
+                        IconButton(onClick = { showOverflow = true }) {
+                            Icon(Icons.Rounded.MoreVert, contentDescription = "Altre azioni")
+                        }
+                        DropdownMenu(expanded = showOverflow, onDismissRequest = { showOverflow = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Aggiungi alla lista spesa") },
+                                leadingIcon = { Icon(Icons.Rounded.AddShoppingCart, contentDescription = null) },
+                                onClick = {
+                                    showOverflow = false
+                                    onOpenAddToShopping()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Ho cucinato questa ricetta") },
+                                leadingIcon = { Icon(Icons.Rounded.Restaurant, contentDescription = null) },
+                                onClick = {
+                                    showOverflow = false
+                                    onMarkCooked()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Duplica ricetta") },
+                                leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
+                                onClick = {
+                                    showOverflow = false
+                                    onDuplicate()
+                                }
+                            )
+                            if (hasProgress) {
+                                DropdownMenuItem(
+                                    text = { Text("Ripristina porzioni e spunte") },
+                                    leadingIcon = { Icon(Icons.Rounded.RestartAlt, contentDescription = null) },
+                                    onClick = {
+                                        showOverflow = false
+                                        onResetProgress()
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+            ) {
+                // Hero Photo Slot or Quiet Add Photo Bar
+                if (recipe.photo != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(196.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    ) {
+                        RecipePhotoImage(
+                            photoRef = recipe.photo,
+                            contentDescription = recipe.title,
+                            reqSizePx = 1000,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Surface(
+                            onClick = onPickPhoto,
+                            color = Color(0xCC16241B),
+                            contentColor = Color(0xFFF8FAF5),
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Rounded.PhotoCamera, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Text("Cambia foto", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                } else {
+                    Surface(
+                        onClick = onPickPhoto,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 13.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Rounded.PhotoCamera, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                                Text("Aggiungi una foto del piatto", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Text("+ Galleria", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+
+                Text(recipe.title, style = MaterialTheme.typography.headlineMedium)
+
+                Spacer(Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            "${recipe.timeMin} min · ${recipe.category}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        val cookedText = if (lastCookedLabel != null) {
+                            "Cucinata il $lastCookedLabel (${recipe.cookedCount}×)"
+                        } else {
+                            "Mai cucinata"
+                        }
+                        Text(
+                            cookedText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (lastCookedLabel != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainer)
+                            .padding(2.dp)
+                    ) {
+                        IconButton(onClick = { onAdjustServings(-1) }, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Rounded.Remove, contentDescription = "Riduci porzioni")
+                        }
+                        Text(
+                            "$currentServings porz.",
+                            style = MaterialTheme.typography.labelLarge,
+                            modifier = Modifier.padding(horizontal = 6.dp)
+                        )
+                        IconButton(onClick = { onAdjustServings(1) }, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Rounded.Add, contentDescription = "Aumenta porzioni")
+                        }
+                    }
+                }
+
+                // Tags (#7)
+                if (recipe.tags.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        recipe.tags.forEach { tag ->
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                shape = CircleShape
+                            ) {
+                                Text(
+                                    "#$tag",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+
+                // Recipe-level Personal Note
+                if (recipe.note.isNotBlank()) {
+                    PersonalNoteSurface(
+                        text = recipe.note,
+                        isDark = isDark,
+                        onClick = onEditRecipeNote
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onEditRecipeNote)
+                            .padding(vertical = 6.dp, horizontal = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Lightbulb,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = if (isDark) Color(0xFFE9B95E) else Color(0xFF9C6B14)
+                        )
+                        Text(
+                            "Aggiungi un appunto per il te del futuro",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(22.dp))
+
+                // Ingredients Section
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Ingredienti", style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            "${checkedIndices.size}/${recipe.ingredients.size}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Surface(
+                        onClick = onOpenAddToShopping,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        shape = CircleShape
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(Icons.Rounded.AddShoppingCart, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Text("Lista spesa", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                recipe.ingredients.forEachIndexed { idx, ing ->
+                    val isChecked = idx in checkedIndices
+                    val qty = formatIngredientQuantity(ing, factor)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onToggleIngredient(idx)
+                            }
+                            .padding(vertical = 12.dp)
+                            .alpha(if (isChecked) 0.45f else 1f),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(
+                                    if (isChecked) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.surfaceContainer
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isChecked) {
+                                Icon(
+                                    Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            qty,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.width(84.dp)
+                        )
+                        Text(
+                            ing.name,
+                            style = MaterialTheme.typography.bodyLarge,
+                            textDecoration = if (isChecked) TextDecoration.LineThrough else TextDecoration.None,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
+
+                Spacer(Modifier.height(24.dp))
+
+                // Steps Preview
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Preparazione", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        "${recipe.steps.size} passi",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Spacer(Modifier.height(12.dp))
+
+                recipe.steps.forEachIndexed { idx, st ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text("${idx + 1}", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Text(
+                                    st.text,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = { onEditStepNote(idx) },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Lightbulb,
+                                        contentDescription = "Appunto sul passo",
+                                        tint = if (st.note.isNotBlank()) {
+                                            if (isDark) Color(0xFFE9B95E) else Color(0xFF9C6B14)
+                                        } else {
+                                            MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                                        },
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
+                            if (st.note.isNotBlank()) {
+                                PersonalNoteSurface(
+                                    text = st.note,
+                                    isDark = isDark,
+                                    compact = true,
+                                    onClick = { onEditStepNote(idx) }
+                                )
+                            }
+                            if (st.durationSec != null) {
+                                Surface(
+                                    onClick = {
+                                        onStartTimer(
+                                            st.durationSec,
+                                            "Passo ${idx + 1} · ${recipe.title.substringBefore(" ")}",
+                                            idx
+                                        )
+                                    },
+                                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    shape = CircleShape
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Timer, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Text(
+                                            "Timer ${formatDurationShort(st.durationSec)}",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(104.dp))
+            }
+        }
+
+        // Sticky Primary Cook CTA
+        Surface(
+            color = MaterialTheme.colorScheme.background,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .navigationBarsPadding()
+        ) {
+            Button(
+                onClick = onStartCook,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.tertiary,
+                    contentColor = MaterialTheme.colorScheme.onTertiary
+                ),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                    .height(56.dp)
+            ) {
+                Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Inizia a cucinare", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
