@@ -1,6 +1,7 @@
 package io.github.adrianss31.foglia.ui
 
 import android.app.Activity
+import android.speech.tts.TextToSpeech
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -38,9 +40,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Button
@@ -48,11 +52,13 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +71,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -74,11 +81,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.adrianss31.foglia.data.ActiveTimer
 import io.github.adrianss31.foglia.data.Recipe
+import io.github.adrianss31.foglia.data.RecipeStep
 import io.github.adrianss31.foglia.data.formatClock
 import io.github.adrianss31.foglia.data.formatDurationShort
 import io.github.adrianss31.foglia.data.formatIngredientQuantity
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -89,6 +99,7 @@ fun CookModeScreen(
     currentServings: Int,
     checkedIndices: Set<Int>,
     timersFlow: StateFlow<List<ActiveTimer>>,
+    volumeStepEvents: SharedFlow<Int>,
     onClose: () -> Unit,
     onToggleIngredient: (Int) -> Unit,
     onStartTimer: (Int, String, Int) -> Unit,
@@ -98,13 +109,21 @@ fun CookModeScreen(
     onDismissTimerPrompt: (String) -> Unit,
     onOpenIngredientsSheet: () -> Unit,
     onEditStepNote: (Int) -> Unit,
+    onEditRecipeNote: () -> Unit,
     onFinishRecipe: () -> Unit
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+    val config = LocalConfiguration.current
+    val isWideStage = config.screenWidthDp >= 600
 
     var wakelockOn by remember { mutableStateOf(true) }
+    var showRecipeNote by remember { mutableStateOf(false) }
+    var ttsReady by remember { mutableStateOf(false) }
+    var isSpeaking by remember { mutableStateOf(false) }
+    var ttsEngine by remember { mutableStateOf<TextToSpeech?>(null) }
+
     val pagerState = rememberPagerState(initialPage = initialStep.coerceIn(0, (recipe.steps.size - 1).coerceAtLeast(0))) {
         recipe.steps.size.coerceAtLeast(1)
     }
@@ -122,10 +141,80 @@ fun CookModeScreen(
         }
     }
 
+    // Offline Android TextToSpeech (Italian)
+    DisposableEffect(context) {
+        var engine: TextToSpeech? = null
+        engine = TextToSpeech(context.applicationContext) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                val res = engine?.setLanguage(Locale.ITALIAN)
+                ttsReady = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
+            }
+        }
+        ttsEngine = engine
+        onDispose {
+            runCatching {
+                engine.stop()
+                engine.shutdown()
+            }
+            ttsEngine = null
+            isSpeaking = false
+        }
+    }
+
+    // Stop speech when user swipes to another step
+    LaunchedEffect(pagerState.currentPage) {
+        if (isSpeaking) {
+            ttsEngine?.stop()
+            isSpeaking = false
+        }
+    }
+
+    // Hands-free Volume Keys -> Next/Prev step
+    LaunchedEffect(volumeStepEvents, recipe.steps.size) {
+        volumeStepEvents.collect { delta ->
+            val target = (pagerState.currentPage + delta).coerceIn(0, (recipe.steps.size - 1).coerceAtLeast(0))
+            if (target != pagerState.currentPage) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                pagerState.animateScrollToPage(target)
+            }
+        }
+    }
+
     val factor = currentServings.toDouble() / recipe.baseServings.coerceAtLeast(1)
     val timers by timersFlow.collectAsState()
 
-    // #14: Find most recent finished timer linked to this recipe whose prompt hasn't been dismissed
+    fun toggleSpeakCurrentStep() {
+        val engine = ttsEngine ?: return
+        if (isSpeaking) {
+            engine.stop()
+            isSpeaking = false
+            return
+        }
+        val page = pagerState.currentPage
+        val step = recipe.steps.getOrNull(page) ?: return
+        val ingSpeech = step.ingIndices.mapNotNull { idx ->
+            val ing = recipe.ingredients.getOrNull(idx) ?: return@mapNotNull null
+            val qty = formatIngredientQuantity(ing, factor)
+            if (qty.isNotBlank()) "$qty di ${ing.name}" else ing.name
+        }.joinToString(", ")
+
+        val speech = buildString {
+            append("Passo ${page + 1}. ")
+            append(step.text)
+            if (ingSpeech.isNotBlank()) {
+                append(". Ingredienti per questo passo: ")
+                append(ingSpeech)
+            }
+            if (step.note.isNotBlank()) {
+                append(". Appunto personale: ")
+                append(step.note)
+            }
+        }
+        engine.speak(speech, TextToSpeech.QUEUE_FLUSH, null, "cook_step_$page")
+        isSpeaking = true
+    }
+
+    // Find most recent finished timer linked to this recipe whose prompt hasn't been dismissed
     val expiredStepTimer = remember(timers, recipe.id) {
         timers.firstOrNull { t ->
             t.finished && !t.promptDismissed && t.recipeId == recipe.id && t.stepIndex != null
@@ -150,24 +239,81 @@ fun CookModeScreen(
             IconButton(onClick = onClose) {
                 Icon(Icons.Rounded.Close, contentDescription = "Chiudi modalità cucina")
             }
-            Surface(
-                onClick = { wakelockOn = !wakelockOn },
-                color = if (wakelockOn) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                contentColor = if (wakelockOn) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                border = if (wakelockOn) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                shape = CircleShape
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                if (recipe.note.isNotBlank()) {
+                    Surface(
+                        onClick = { showRecipeNote = !showRecipeNote },
+                        color = if (showRecipeNote) {
+                            if (isDark) Color(0xFF3A301E) else Color(0xFFF6E6C2)
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        },
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = CircleShape
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Lightbulb,
+                                contentDescription = "Nota ricetta",
+                                tint = if (isDark) Color(0xFFE9B95E) else Color(0xFF9C6B14),
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text("Nota", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                if (ttsReady) {
+                    Surface(
+                        onClick = { toggleSpeakCurrentStep() },
+                        color = if (isSpeaking) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surface,
+                        contentColor = if (isSpeaking) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                        border = if (isSpeaking) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = CircleShape
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                if (isSpeaking) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp,
+                                contentDescription = if (isSpeaking) "Ferma lettura" else "Leggi passo",
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                if (isSpeaking) "Stop" else "Ascolta",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+                Surface(
+                    onClick = { wakelockOn = !wakelockOn },
+                    color = if (wakelockOn) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                    contentColor = if (wakelockOn) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                    border = if (wakelockOn) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    shape = CircleShape
                 ) {
-                    Icon(Icons.Rounded.WbSunny, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Text(
-                        if (wakelockOn) "Schermo acceso" else "Standby normale",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(Icons.Rounded.WbSunny, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Text(
+                            if (wakelockOn) "Acceso" else "Standby",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }
@@ -210,7 +356,19 @@ fun CookModeScreen(
             }
         }
 
-        // Floating Active Timers Dock
+        // Expandable Recipe-Level Note
+        AnimatedVisibility(visible = showRecipeNote && recipe.note.isNotBlank()) {
+            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                PersonalNoteSurface(
+                    text = recipe.note,
+                    isDark = isDark,
+                    compact = true,
+                    onClick = onEditRecipeNote
+                )
+            }
+        }
+
+        // Floating Active Timers Dock (48dp messy-hand buttons + progress bar + overflow expand)
         CookTimersDock(
             timersFlow = timersFlow,
             onToggleTimer = onToggleTimer,
@@ -218,7 +376,7 @@ fun CookModeScreen(
             onRemoveTimer = onRemoveTimer
         )
 
-        // #14: Messy-hand-friendly expired timer next-step prompt (>= 64 dp touch targets)
+        // Messy-hand-friendly expired timer next-step prompt (>= 64 dp touch targets)
         AnimatedVisibility(
             visible = expiredStepTimer != null,
             enter = fadeIn(tween(220)),
@@ -308,118 +466,77 @@ fun CookModeScreen(
             }
         }
 
-        // Swipeable Step Stage
+        // Swipeable Step Stage (adaptive 2-pane in landscape/tablet)
         HorizontalPager(
             state = pagerState,
             modifier = Modifier.weight(1f)
         ) { pageIdx ->
             val step = recipe.steps.getOrNull(pageIdx) ?: return@HorizontalPager
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 22.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.Center
-            ) {
+            if (isWideStage) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 24.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(24.dp)
                 ) {
-                    Text(
-                        "Passo ${pageIdx + 1} di ${recipe.steps.size}",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.tertiary
-                    )
-                    Text(
-                        recipe.title,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(start = 12.dp)
-                    )
-                }
-
-                Spacer(Modifier.height(14.dp))
-
-                Text(
-                    step.text,
-                    style = MaterialTheme.typography.headlineSmall
-                )
-
-                if (step.note.isNotBlank()) {
-                    Spacer(Modifier.height(18.dp))
-                    PersonalNoteSurface(
-                        text = step.note,
-                        isDark = isDark,
-                        onClick = { onEditStepNote(pageIdx) }
-                    )
-                }
-
-                if (step.ingIndices.isNotEmpty()) {
-                    Spacer(Modifier.height(18.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    Column(
+                        modifier = Modifier
+                            .weight(1.25f)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.Center
                     ) {
-                        step.ingIndices.forEach { ingIdx ->
-                            val ing = recipe.ingredients.getOrNull(ingIdx) ?: return@forEach
-                            val isChecked = ingIdx in checkedIndices
-                            val qty = formatIngredientQuantity(ing, factor)
-                            Surface(
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onToggleIngredient(ingIdx)
-                                },
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.alpha(if (isChecked) 0.45f else 1f)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    if (qty.isNotBlank()) {
-                                        Text(qty, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                                    }
-                                    Text(
-                                        ing.name,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        textDecoration = if (isChecked) TextDecoration.LineThrough else TextDecoration.None
-                                    )
-                                }
-                            }
-                        }
+                        CookStepHeaderAndText(
+                            recipe = recipe,
+                            step = step,
+                            pageIdx = pageIdx,
+                            isDark = isDark,
+                            onEditStepNote = { onEditStepNote(pageIdx) }
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(0.95f)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        CookStepIngredientsAndTimers(
+                            recipe = recipe,
+                            step = step,
+                            pageIdx = pageIdx,
+                            factor = factor,
+                            checkedIndices = checkedIndices,
+                            onToggleIngredient = onToggleIngredient,
+                            onStartTimer = onStartTimer
+                        )
                     }
                 }
-
-                if (step.durationSec != null) {
-                    Spacer(Modifier.height(22.dp))
-                    Button(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onStartTimer(
-                                step.durationSec,
-                                "Passo ${pageIdx + 1} · ${recipe.title.substringBefore(" ")}",
-                                pageIdx
-                            )
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.tertiary,
-                            contentColor = MaterialTheme.colorScheme.onTertiary
-                        ),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.height(54.dp)
-                    ) {
-                        Icon(Icons.Rounded.Timer, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            "Avvia timer ${formatDurationShort(step.durationSec)}",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 22.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    CookStepHeaderAndText(
+                        recipe = recipe,
+                        step = step,
+                        pageIdx = pageIdx,
+                        isDark = isDark,
+                        onEditStepNote = { onEditStepNote(pageIdx) }
+                    )
+                    if (step.ingIndices.isNotEmpty() || step.allDurationsSec.isNotEmpty()) {
+                        Spacer(Modifier.height(18.dp))
+                        CookStepIngredientsAndTimers(
+                            recipe = recipe,
+                            step = step,
+                            pageIdx = pageIdx,
+                            factor = factor,
+                            checkedIndices = checkedIndices,
+                            onToggleIngredient = onToggleIngredient,
+                            onStartTimer = onStartTimer
                         )
                     }
                 }
@@ -431,7 +548,7 @@ fun CookModeScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -440,7 +557,7 @@ fun CookModeScreen(
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f).height(46.dp)
+                    modifier = Modifier.weight(1f).height(48.dp)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp),
@@ -460,7 +577,7 @@ fun CookModeScreen(
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.height(46.dp)
+                    modifier = Modifier.height(48.dp)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp),
@@ -525,6 +642,140 @@ fun CookModeScreen(
 }
 
 @Composable
+private fun CookStepHeaderAndText(
+    recipe: Recipe,
+    step: RecipeStep,
+    pageIdx: Int,
+    isDark: Boolean,
+    onEditStepNote: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            "Passo ${pageIdx + 1} di ${recipe.steps.size}",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.tertiary
+        )
+        Text(
+            recipe.title,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 12.dp)
+        )
+    }
+
+    Spacer(Modifier.height(14.dp))
+
+    Text(
+        step.text,
+        style = MaterialTheme.typography.headlineSmall
+    )
+
+    if (step.note.isNotBlank()) {
+        Spacer(Modifier.height(18.dp))
+        PersonalNoteSurface(
+            text = step.note,
+            isDark = isDark,
+            onClick = onEditStepNote
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CookStepIngredientsAndTimers(
+    recipe: Recipe,
+    step: RecipeStep,
+    pageIdx: Int,
+    factor: Double,
+    checkedIndices: Set<Int>,
+    onToggleIngredient: (Int) -> Unit,
+    onStartTimer: (Int, String, Int) -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+
+    if (step.ingIndices.isNotEmpty()) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            step.ingIndices.forEach { ingIdx ->
+                val ing = recipe.ingredients.getOrNull(ingIdx) ?: return@forEach
+                val isChecked = ingIdx in checkedIndices
+                val qty = formatIngredientQuantity(ing, factor)
+                Surface(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleIngredient(ingIdx)
+                    },
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.alpha(if (isChecked) 0.45f else 1f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (qty.isNotBlank()) {
+                            Text(qty, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        }
+                        Text(
+                            ing.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            textDecoration = if (isChecked) TextDecoration.LineThrough else TextDecoration.None
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    val stepTimers = step.allDurationsSec
+    if (stepTimers.isNotEmpty()) {
+        if (step.ingIndices.isNotEmpty()) Spacer(Modifier.height(20.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            stepTimers.forEachIndexed { tIdx, sec ->
+                val timerLabel = if (stepTimers.size > 1) {
+                    "Passo ${pageIdx + 1}.${tIdx + 1} · ${recipe.title.substringBefore(" ")}"
+                } else {
+                    "Passo ${pageIdx + 1} · ${recipe.title.substringBefore(" ")}"
+                }
+                Button(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onStartTimer(sec, timerLabel, pageIdx)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.tertiary,
+                        contentColor = MaterialTheme.colorScheme.onTertiary
+                    ),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.height(54.dp)
+                ) {
+                    Icon(Icons.Rounded.Timer, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "Timer ${formatDurationShort(sec)}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun CookTimersDock(
     timersFlow: StateFlow<List<ActiveTimer>>,
     onToggleTimer: (String) -> Unit,
@@ -532,6 +783,10 @@ fun CookTimersDock(
     onRemoveTimer: (String) -> Unit
 ) {
     val timers by timersFlow.collectAsState()
+    var expandedAll by remember { mutableStateOf(false) }
+    val visibleTimers = if (expandedAll) timers else timers.take(2)
+    val hiddenCount = (timers.size - 2).coerceAtLeast(0)
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -539,75 +794,113 @@ fun CookTimersDock(
             .padding(horizontal = 16.dp, vertical = if (timers.isNotEmpty()) 6.dp else 0.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        timers.take(2).forEach { t ->
+        visibleTimers.forEach { t ->
+            val progress = if (t.totalSec > 0) {
+                (t.remainingSec.toFloat() / t.totalSec.toFloat()).coerceIn(0f, 1f)
+            } else 0f
+
             Surface(
                 color = if (t.finished) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.tertiaryContainer,
                 contentColor = if (t.finished) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.onTertiaryContainer,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Column {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            if (t.finished) "00:00" else formatClock(t.remainingSec),
-                            style = MaterialTheme.typography.titleLarge
-                        )
-                        Text(
-                            if (t.finished) "Scaduto!" else t.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (!t.finished) {
+                        Column(
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                        ) {
+                            Text(
+                                if (t.finished) "00:00" else formatClock(t.remainingSec),
+                                style = MaterialTheme.typography.titleLarge
+                            )
+                            Text(
+                                if (t.finished) "Scaduto!" else t.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (!t.finished) {
+                                Surface(
+                                    onClick = { onToggleTimer(t.id) },
+                                    color = Color.White.copy(alpha = 0.25f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.height(48.dp)
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 12.dp)
+                                    ) {
+                                        Text(
+                                            if (t.running) "Pausa" else "Vai",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
                             Surface(
-                                onClick = { onToggleTimer(t.id) },
+                                onClick = { onAddMinuteTimer(t.id) },
                                 color = Color.White.copy(alpha = 0.25f),
-                                shape = RoundedCornerShape(8.dp)
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.height(48.dp)
                             ) {
-                                Text(
-                                    if (t.running) "Pausa" else "Vai",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
-                                )
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 12.dp)
+                                ) {
+                                    Text(
+                                        "+1m",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            Surface(
+                                onClick = { onRemoveTimer(t.id) },
+                                color = Color.White.copy(alpha = 0.25f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        "×",
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
-                        Surface(
-                            onClick = { onAddMinuteTimer(t.id) },
-                            color = Color.White.copy(alpha = 0.25f),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text(
-                                "+1m",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
-                            )
-                        }
-                        Surface(
-                            onClick = { onRemoveTimer(t.id) },
-                            color = Color.White.copy(alpha = 0.25f),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text(
-                                "×",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                            )
-                        }
                     }
+                    LinearProgressIndicator(
+                        progress = { if (t.finished) 0f else progress },
+                        modifier = Modifier.fillMaxWidth().height(3.dp),
+                        color = if (t.finished) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.tertiary,
+                        trackColor = Color.Transparent
+                    )
                 }
+            }
+        }
+        if (hiddenCount > 0) {
+            Surface(
+                onClick = { expandedAll = !expandedAll },
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                shape = CircleShape,
+                modifier = Modifier.align(Alignment.End)
+            ) {
+                Text(
+                    text = if (expandedAll) "Mostra meno timer" else "+$hiddenCount altri timer attivi",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
             }
         }
     }

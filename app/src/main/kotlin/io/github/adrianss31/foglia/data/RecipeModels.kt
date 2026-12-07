@@ -14,14 +14,39 @@ data class Ingredient(
     val maxAmount: Double? = null
 )
 
+val ALL_CATEGORIES: List<String> = listOf(
+    "Primi",
+    "Secondi",
+    "Dolci",
+    "Antipasti",
+    "Contorni",
+    "Piatti unici",
+    "Colazioni"
+)
+
+val RECIPE_SOURCES: List<String> = listOf(
+    "Da Gemini",
+    "Da ChatGPT",
+    "Da Claude",
+    "Da AI",
+    "Personale"
+)
+
 @Immutable
 @Serializable
 data class RecipeStep(
     val text: String,
     val durationSec: Int? = null,
     val ingIndices: List<Int> = emptyList(),
-    val note: String = ""
-)
+    val note: String = "",
+    val extraDurationsSec: List<Int> = emptyList()
+) {
+    val allDurationsSec: List<Int>
+        get() = buildList {
+            durationSec?.let { add(it) }
+            addAll(extraDurationsSec)
+        }
+}
 
 @Immutable
 @Serializable
@@ -46,7 +71,7 @@ data class Recipe(
 @Serializable
 data class FogliaBackup(
     val app: String = "Foglia",
-    val version: Int = 2,
+    val version: Int = 3,
     val recipes: List<Recipe>
 )
 
@@ -75,6 +100,35 @@ data class ShoppingItem(
     val unit: String = "",
     val checked: Boolean = false,
     val recipeTitle: String? = null
+)
+
+enum class ShoppingAisle(val label: String) {
+    ORTOFRUTTA("Ortofrutta"),
+    LATTICINI("Latticini & Uova"),
+    CARNE_PESCE("Carne & Pesce"),
+    DISPENSA("Dispensa"),
+    ALTRO("Altro")
+}
+
+enum class ShoppingGroupMode(val label: String) {
+    ALL("Tutti"),
+    AISLE("Per corsia"),
+    RECIPE("Per ricetta")
+}
+
+enum class AiRefinePreset(val label: String, val instruction: String) {
+    VEGETARIAN("Vegetariana", "Rendi questa ricetta completamente vegetariana mantenendo gusto ed equilibrio."),
+    LACTOSE_FREE("Senza lattosio", "Adatta questa ricetta in versione senza lattosio con sostituzioni gustose e pratiche."),
+    LIGHTER("Più leggera", "Rendi questa ricetta più leggera riducendo grassi e calorie senza sacrificare il sapore."),
+    FASTER("Più veloce (≤ 20 min)", "Semplifica e velocizza la ricetta in modo che si prepari in massimo 20 minuti."),
+    SUBSTITUTE("Sostituisci ingrediente", "Proponi una variante sostituendo l'ingrediente che ti indico sotto."),
+    INTEGRATE_NOTES("Integra i miei appunti", "Riscrivi la ricetta integrando stabilmente nei passaggi e nelle dosi tutti i miei appunti personali.")
+}
+
+data class RecipeSuggestion(
+    val recipe: Recipe,
+    val matchedIngredients: List<String> = emptyList(),
+    val reason: String
 )
 
 @Serializable
@@ -248,20 +302,24 @@ fun parseIngredientLine(rawLine: String): Ingredient {
 
 fun parseStepLine(rawLine: String, ingredients: List<Ingredient>, existingNote: String = ""): RecipeStep {
     var cleanStep = rawLine.replace(Regex("""^\d+[.)]\s*"""), "").replace("**", "").trim()
-    var durationSec: Int? = null
-    val bracketMatch = BRACKET_TIMER_REGEX.find(cleanStep)
-    if (bracketMatch != null) {
-        val value = bracketMatch.groupValues[1].toIntOrNull()
-        val unit = bracketMatch.groupValues[2]
-        if (value != null) {
-            durationSec = if (unit.contains("sec", ignoreCase = true)) value else value * 60
+    val durations = mutableListOf<Int>()
+    val bracketMatches = BRACKET_TIMER_REGEX.findAll(cleanStep).toList()
+    if (bracketMatches.isNotEmpty()) {
+        for (m in bracketMatches) {
+            val value = m.groupValues[1].toIntOrNull()
+            val unit = m.groupValues[2]
+            if (value != null && value > 0) {
+                durations += if (unit.contains("sec", ignoreCase = true)) value else value * 60
+            }
+            cleanStep = cleanStep.replace(m.value, "")
         }
-        cleanStep = cleanStep.replace(bracketMatch.value, "").trim()
+        cleanStep = cleanStep.replace(Regex("""\s{2,}"""), " ").trim()
     } else {
-        val natMatch = NATURAL_TIMER_REGEX.find(cleanStep)
-        if (natMatch != null) {
+        for (natMatch in NATURAL_TIMER_REGEX.findAll(cleanStep)) {
             val mins = natMatch.groupValues[1].toIntOrNull()
-            if (mins != null) durationSec = mins * 60
+            if (mins != null && mins > 0) {
+                durations += mins * 60
+            }
         }
     }
 
@@ -270,7 +328,13 @@ fun parseStepLine(rawLine: String, ingredients: List<Ingredient>, existingNote: 
         val kw = ing.name.lowercase().split(Regex("""\s+""")).firstOrNull { it.length > 3 }
         if (kw != null && lowerStep.contains(kw)) idx else null
     }
-    return RecipeStep(text = cleanStep, durationSec = durationSec, ingIndices = linked, note = existingNote)
+    return RecipeStep(
+        text = cleanStep,
+        durationSec = durations.firstOrNull(),
+        ingIndices = linked,
+        note = existingNote,
+        extraDurationsSec = if (durations.size > 1) durations.drop(1) else emptyList()
+    )
 }
 
 private fun parseTimeFromText(text: String): Int? {
@@ -290,6 +354,19 @@ private fun parseTimeFromText(text: String): Int? {
         if (m != null) return m.coerceIn(5, 480)
     }
     return null
+}
+
+private fun normalizeCategory(raw: String): String {
+    return when (raw.trim().lowercase()) {
+        "primi", "primo" -> "Primi"
+        "secondi", "secondo" -> "Secondi"
+        "dolci", "dolce", "dessert" -> "Dolci"
+        "antipasti", "antipasto", "aperitivo" -> "Antipasti"
+        "contorni", "contorno" -> "Contorni"
+        "piatti unici", "piatto unico" -> "Piatti unici"
+        "colazioni", "colazione", "merenda" -> "Colazioni"
+        else -> "Primi"
+    }
 }
 
 fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
@@ -351,8 +428,10 @@ fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
         ?: headerLines.firstNotNullOfOrNull { parseTimeFromText(it) }
         ?: 20
 
-    val explicitCategory = Regex("""categoria\s*:\s*(primi|secondi|dolci)""", RegexOption.IGNORE_CASE)
-        .find(headerBlock)?.groupValues?.get(1)?.lowercase()?.replaceFirstChar { it.uppercase() }
+    val explicitCategory = Regex(
+        """categoria\s*:\s*(piatti\s+unici|piatto\s+unico|primi|primo|secondi|secondo|dolci|dolce|dessert|antipasti|antipasto|contorni|contorno|colazioni|colazione)""",
+        RegexOption.IGNORE_CASE
+    ).find(headerBlock)?.groupValues?.get(1)?.let { normalizeCategory(it) }
 
     val parsedTags = Regex("""tags?\s*:\s*([^|\n]+)""", RegexOption.IGNORE_CASE)
         .find(headerBlock)?.groupValues?.get(1)
@@ -370,7 +449,11 @@ fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
 
     val titleAndIngLower = (title + " " + ingredients.joinToString(" ") { it.name }).lowercase()
     val inferredCat = explicitCategory ?: when {
+        Regex("""pancake|porridge|granola|brioche|colazione|french toast|muffin""").containsMatchIn(titleAndIngLower) -> "Colazioni"
         Regex("""torta|dolce|biscott|cioccolat|tiramis|mousse|crostata|budino|cheesecake""").containsMatchIn(titleAndIngLower) -> "Dolci"
+        Regex("""bruschett|tartare|hummus|focaccia|antipast|crostin|finger""").containsMatchIn(titleAndIngLower) -> "Antipasti"
+        Regex("""insalata|patate al forno|verdure grigliat|contorn|carote|zucchine trifolate""").containsMatchIn(titleAndIngLower) -> "Contorni"
+        Regex("""bowl|poke|piatto unico|wrap|piadina|burger|cous\s*cous""").containsMatchIn(titleAndIngLower) -> "Piatti unici"
         Regex("""pollo|salmone|carne|pesce|bistecca|tacchino|manzo|maiale|orata|branzino|polpette""").containsMatchIn(titleAndIngLower) -> "Secondi"
         else -> "Primi"
     }
@@ -427,9 +510,9 @@ fun toFogliaMarkdown(recipe: Recipe, includeNotes: Boolean = false): String {
 
     sb.appendLine("## Preparazione")
     recipe.steps.forEachIndexed { idx, step ->
-        val timerSuffix = step.durationSec?.let { sec ->
+        val timerSuffix = step.allDurationsSec.joinToString("") { sec ->
             if (sec >= 60 && sec % 60 == 0) " [timer: ${sec / 60} min]" else " [timer: $sec sec]"
-        }.orEmpty()
+        }
         sb.appendLine("${idx + 1}. ${step.text}$timerSuffix")
         if (includeNotes && step.note.isNotBlank()) {
             sb.appendLine("   _Nota: ${step.note}_")
@@ -450,37 +533,171 @@ fun createRecipeCopy(original: Recipe, nowMs: Long = System.currentTimeMillis())
     )
 }
 
+fun canonicalShoppingUnit(unit: String): String {
+    return when (unit.trim().lowercase().trimEnd('.')) {
+        "gr", "g" -> "g"
+        "kg" -> "kg"
+        "ml" -> "ml"
+        "cl" -> "cl"
+        "dl" -> "dl"
+        "lt", "l" -> "l"
+        "cucchiaio", "cucchiai" -> "cucchiai"
+        "cucchiaino", "cucchiaini" -> "cucchiaini"
+        "spicchio", "spicchi" -> "spicchi"
+        "rametto", "rametti" -> "rametti"
+        "filetto", "filetti" -> "filetti"
+        "fetta", "fette" -> "fette"
+        "foglia", "foglie" -> "foglie"
+        "tazza", "tazze" -> "tazze"
+        "bicchiere", "bicchieri" -> "bicchieri"
+        "vasetto", "vasetti" -> "vasetti"
+        "bustina", "bustine" -> "bustine"
+        "scatola", "scatole" -> "scatole"
+        "lattina", "lattine", "latta" -> "lattine"
+        "pizzico", "pizzichi" -> "pizzichi"
+        "ciuffo", "ciuffi" -> "ciuffi"
+        "mazzetto", "mazzetti" -> "mazzetti"
+        "presa", "prese" -> "prese"
+        "pezzo", "pezzi", "pz" -> "pz"
+        "q.b", "qb", "quanto basta" -> "q.b."
+        else -> unit.trim().lowercase()
+    }
+}
+
+private fun unitMergeFamily(canonUnit: String): String = when (canonUnit) {
+    "g", "kg" -> "mass"
+    "ml", "l" -> "volume"
+    else -> canonUnit
+}
+
+private fun toFamilyBase(amount: Double?, canonUnit: String): Double? {
+    if (amount == null) return null
+    return when (canonUnit) {
+        "kg" -> amount * 1000.0
+        "l" -> amount * 1000.0
+        else -> amount
+    }
+}
+
+private fun formatMergedUnitAndAmounts(
+    baseAmount: Double?,
+    baseMax: Double?,
+    family: String,
+    fallbackUnit: String
+): Triple<Double?, Double?, String> {
+    if (family == "mass" && baseAmount != null) {
+        return if (baseAmount >= 1000.0) {
+            Triple(baseAmount / 1000.0, baseMax?.div(1000.0), "kg")
+        } else {
+            Triple(baseAmount, baseMax, "g")
+        }
+    }
+    if (family == "volume" && baseAmount != null) {
+        return if (baseAmount >= 1000.0) {
+            Triple(baseAmount / 1000.0, baseMax?.div(1000.0), "l")
+        } else {
+            Triple(baseAmount, baseMax, "ml")
+        }
+    }
+    val displayUnit = when {
+        fallbackUnit == "cucchiai" && baseAmount != null && abs(baseAmount - 1.0) < 0.01 && baseMax == null -> "cucchiaio"
+        fallbackUnit == "cucchiaini" && baseAmount != null && abs(baseAmount - 1.0) < 0.01 && baseMax == null -> "cucchiaino"
+        fallbackUnit == "spicchi" && baseAmount != null && abs(baseAmount - 1.0) < 0.01 && baseMax == null -> "spicchio"
+        fallbackUnit == "filetti" && baseAmount != null && abs(baseAmount - 1.0) < 0.01 && baseMax == null -> "filetto"
+        else -> fallbackUnit
+    }
+    return Triple(baseAmount, baseMax, displayUnit)
+}
+
 fun normalizeShoppingKey(name: String, unit: String): Pair<String, String> {
-    return name.trim().lowercase() to unit.trim().lowercase()
+    val canon = canonicalShoppingUnit(unit)
+    return name.trim().lowercase() to unitMergeFamily(canon)
 }
 
 fun mergeShoppingItems(existing: List<ShoppingItem>, incoming: List<ShoppingItem>): List<ShoppingItem> {
     val result = existing.toMutableList()
     for (item in incoming) {
+        val incomingCanon = canonicalShoppingUnit(item.unit)
         val key = normalizeShoppingKey(item.name, item.unit)
         val idx = result.indexOfFirst { normalizeShoppingKey(it.name, it.unit) == key }
         if (idx >= 0) {
             val prev = result[idx]
-            val mergedAmount = when {
-                prev.amount != null && item.amount != null -> prev.amount + item.amount
-                else -> prev.amount ?: item.amount
+            val prevCanon = canonicalShoppingUnit(prev.unit)
+            val family = unitMergeFamily(prevCanon)
+            val prevAmt = toFamilyBase(prev.amount, prevCanon)
+            val prevMax = toFamilyBase(prev.maxAmount, prevCanon)
+            val incAmt = toFamilyBase(item.amount, incomingCanon)
+            val incMax = toFamilyBase(item.maxAmount, incomingCanon)
+
+            val mergedBaseAmount = when {
+                prevAmt != null && incAmt != null -> prevAmt + incAmt
+                else -> prevAmt ?: incAmt
             }
-            val mergedMax = when {
-                prev.maxAmount != null && item.maxAmount != null -> prev.maxAmount + item.maxAmount
-                prev.maxAmount != null && item.amount != null -> prev.maxAmount + item.amount
-                prev.amount != null && item.maxAmount != null -> prev.amount + item.maxAmount
-                else -> prev.maxAmount ?: item.maxAmount
+            val mergedBaseMax = when {
+                prevMax != null && incMax != null -> prevMax + incMax
+                prevMax != null && incAmt != null -> prevMax + incAmt
+                prevAmt != null && incMax != null -> prevAmt + incMax
+                else -> prevMax ?: incMax
             }
+            val (finalAmount, finalMax, finalUnit) = formatMergedUnitAndAmounts(
+                mergedBaseAmount,
+                mergedBaseMax,
+                family,
+                prevCanon.ifBlank { incomingCanon }
+            )
             result[idx] = prev.copy(
-                amount = mergedAmount,
-                maxAmount = mergedMax,
+                amount = finalAmount,
+                maxAmount = finalMax,
+                unit = finalUnit,
                 checked = false
             )
         } else {
-            result.add(item)
+            val family = unitMergeFamily(incomingCanon)
+            val baseAmt = toFamilyBase(item.amount, incomingCanon)
+            val baseMax = toFamilyBase(item.maxAmount, incomingCanon)
+            val (finalAmount, finalMax, finalUnit) = formatMergedUnitAndAmounts(
+                baseAmt,
+                baseMax,
+                family,
+                incomingCanon
+            )
+            result.add(
+                item.copy(
+                    amount = finalAmount,
+                    maxAmount = finalMax,
+                    unit = finalUnit
+                )
+            )
         }
     }
     return result
+}
+
+fun parseManualShoppingItem(rawText: String, nowMs: Long = System.currentTimeMillis()): ShoppingItem? {
+    val clean = rawText.trim()
+    if (clean.isEmpty()) return null
+    val ing = parseIngredientLine(clean)
+    val finalName = ing.name.ifBlank { clean }
+    return ShoppingItem(
+        id = "manual_${nowMs}_${(100..999).random()}",
+        name = finalName.replaceFirstChar { it.uppercase() },
+        amount = ing.amount,
+        maxAmount = ing.maxAmount,
+        unit = ing.unit,
+        checked = false,
+        recipeTitle = null
+    )
+}
+
+fun inferShoppingAisle(name: String): ShoppingAisle {
+    val low = name.lowercase()
+    return when {
+        Regex("""limon|cipoll|scalogn|aglio|zenzero|pomodor|zucchin|carot|patat|insalat|spinac|basilic|timo|rosmarin|prezzemol|sedan|peperon|melanzan|fung|broccoli|cavol|mela|banana|aranci|fragol|avocado|rucola|porr|zucca|piselli|fagiolin""").containsMatchIn(low) -> ShoppingAisle.ORTOFRUTTA
+        Regex("""latte|burro|parmigian|pecorin|mozzarell|mascarpon|ricott|formagg|yogurt|panna|uov|tuorl|album|scamorz|gorgonzol|stracchin|philadelphia|grana""").containsMatchIn(low) -> ShoppingAisle.LATTICINI
+        Regex("""pollo|salmon|carne|pesce|bistecc|tacchin|manzo|maiale|orata|branzin|tonno|gamber|prosciutt|pancett|guancial|speck|salsicc|macinat|filett|bresaol|merluzz""").containsMatchIn(low) -> ShoppingAisle.CARNE_PESCE
+        Regex("""pasta|spaghett|riso|farin|zuccher|olio|sale|pepe|brodo|lenticch|fagiol|ceci|savoiard|caff|cacao|miso|soia|miele|sesam|cumin|paprik|origan|aceto|vino|pane|pangrattat|lievit|bicarbonat|cioccolat|biscott|passat|pelat|cocco|avena|mais""").containsMatchIn(low) -> ShoppingAisle.DISPENSA
+        else -> ShoppingAisle.ALTRO
+    }
 }
 
 fun formatShoppingListText(items: List<ShoppingItem>): String {
@@ -504,9 +721,11 @@ fun formatShoppingListText(items: List<ShoppingItem>): String {
 }
 
 fun buildPromptTemplate(isSystemMode: Boolean): String {
+    val cats = ALL_CATEGORIES.joinToString(", ")
     val schema = """
 # Titolo della ricetta
 Porzioni: 2 | Tempo: 20 min | Categoria: Primi
+Tag: veloce, vegetariano
 
 ## Ingredienti
 - 200 g ingrediente principale
@@ -518,10 +737,98 @@ Porzioni: 2 | Tempo: 20 min | Categoria: Primi
     """.trimIndent()
 
     return if (isSystemMode) {
-        "Quando ti chiedo di formattare o esportare una ricetta per Foglia, rispondi SEMPRE e SOLO con questo formato markdown (Categoria: Primi, Secondi o Dolci; inserisci [timer: X min] alla fine di ogni passaggio con cottura o riposo; niente introduzioni né commenti finali):\n\n$schema"
+        "Quando ti chiedo di formattare o esportare una ricetta per Foglia, rispondi SEMPRE e SOLO con questo formato markdown (Categoria: $cats; inserisci [timer: X min] alla fine di ogni passaggio con cottura o riposo; niente introduzioni né commenti finali):\n\n$schema"
     } else {
-        "Perfetto! Ora riscrivi la versione finale di questa ricetta usando ESATTAMENTE e SOLO questo formato compatibile con l'app Foglia (niente testo prima o dopo; Categoria: Primi, Secondi o Dolci; aggiungi [timer: X min] alla fine di ogni passaggio che richiede un timer):\n\n$schema"
+        "Perfetto! Ora riscrivi la versione finale di questa ricetta usando ESATTAMENTE e SOLO questo formato compatibile con l'app Foglia (niente testo prima o dopo; Categoria: $cats; aggiungi [timer: X min] alla fine di ogni passaggio che richiede un timer):\n\n$schema"
     }
+}
+
+fun buildAiRefinePrompt(
+    recipe: Recipe,
+    preset: AiRefinePreset?,
+    customRequest: String = ""
+): String {
+    val cats = ALL_CATEGORIES.joinToString(", ")
+    val requestParts = buildList {
+        if (preset != null) add(preset.instruction)
+        if (customRequest.isNotBlank()) add(customRequest.trim())
+    }.joinToString(" ").ifBlank {
+        "Proponi una variante migliorata di questa ricetta."
+    }
+
+    val md = toFogliaMarkdown(recipe, includeNotes = true)
+    return buildString {
+        appendLine("Adatta la seguente ricetta secondo questa richiesta:")
+        appendLine(requestParts)
+        appendLine()
+        appendLine("Rispondi SOLO con la ricetta aggiornata nello stesso formato markdown compatibile con Foglia (Categoria: $cats; mantieni [timer: X min] nei passaggi con cottura o riposo; niente introduzioni né commenti finali):")
+        appendLine()
+        append(md)
+    }
+}
+
+fun suggestRecipesForTonight(
+    recipes: List<Recipe>,
+    maxTimeMin: Int? = null,
+    pantryQuery: String = "",
+    nowMs: Long = System.currentTimeMillis(),
+    limit: Int = 3
+): List<RecipeSuggestion> {
+    if (recipes.isEmpty()) return emptyList()
+    val pantryTerms = pantryQuery
+        .split(",", ";", "\n")
+        .map { it.trim().lowercase() }
+        .filter { it.length >= 2 }
+
+    val candidates = recipes.filter { r ->
+        maxTimeMin == null || r.timeMin <= maxTimeMin
+    }
+    if (candidates.isEmpty()) return emptyList()
+
+    val scored = candidates.mapNotNull { r ->
+        val matched = if (pantryTerms.isEmpty()) {
+            emptyList()
+        } else {
+            pantryTerms.filter { term ->
+                r.ingredients.any { it.name.lowercase().contains(term) } ||
+                    r.title.lowercase().contains(term)
+            }
+        }
+        if (pantryTerms.isNotEmpty() && matched.isEmpty()) {
+            return@mapNotNull null
+        }
+
+        val daysSinceCooked = r.lastCookedAt?.let { last ->
+            ((nowMs - last).coerceAtLeast(0L) / 86_400_000L).toInt()
+        }
+        val freshnessScore = when {
+            daysSinceCooked == null -> 30
+            daysSinceCooked >= 14 -> 25 + (daysSinceCooked.coerceAtMost(60) / 3)
+            daysSinceCooked >= 7 -> 15
+            else -> 0
+        }
+        val favBoost = if (r.favorite) 6 else 0
+        val speedBoost = if (r.timeMin <= 20) 5 else 0
+        val score = matched.size * 50 + freshnessScore + favBoost + speedBoost
+
+        val reason = when {
+            matched.isNotEmpty() -> {
+                val label = if (matched.size == 1) "1 ingrediente in frigo" else "${matched.size} ingredienti in frigo"
+                "$label (${matched.joinToString(", ")})"
+            }
+            daysSinceCooked == null -> "Mai provata · ${r.timeMin} min"
+            daysSinceCooked >= 7 -> "Non la cucini da $daysSinceCooked giorni"
+            r.timeMin <= 20 -> "Pronta in ${r.timeMin} min"
+            else -> "Ottima idea per stasera · ${r.timeMin} min"
+        }
+
+        score to RecipeSuggestion(recipe = r, matchedIngredients = matched, reason = reason)
+    }
+
+    return scored
+        .sortedByDescending { it.first }
+        .take(limit)
+        .map { it.second }
 }
 
 val LLM_PRESET_RISOTTO = """

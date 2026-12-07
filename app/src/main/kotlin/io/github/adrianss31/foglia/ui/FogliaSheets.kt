@@ -3,9 +3,12 @@ package io.github.adrianss31.foglia.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,12 +25,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -50,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -64,16 +70,23 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.adrianss31.foglia.data.ALL_CATEGORIES
+import io.github.adrianss31.foglia.data.AiRefinePreset
 import io.github.adrianss31.foglia.data.LLM_PRESET_RISOTTO
+import io.github.adrianss31.foglia.data.RECIPE_SOURCES
 import io.github.adrianss31.foglia.data.Recipe
+import io.github.adrianss31.foglia.data.buildAiRefinePrompt
 import io.github.adrianss31.foglia.data.buildPromptTemplate
 import io.github.adrianss31.foglia.data.formatIngredientQuantity
 import io.github.adrianss31.foglia.data.parseIngredientLine
 import io.github.adrianss31.foglia.data.parseLLMRecipeDetailed
 import io.github.adrianss31.foglia.data.parseStepLine
+import io.github.adrianss31.foglia.data.suggestRecipesForTonight
 import io.github.adrianss31.foglia.data.toFogliaMarkdown
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -88,12 +101,48 @@ fun ImportAiSheet(
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
 
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Incolla, 1 = Prompt per AI
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Incolla, 1 = Prompt, 2 = Manuale
     var rawText by remember(initialText) { mutableStateOf(initialText) }
     var promptSystemMode by remember { mutableStateOf(false) }
 
     val parsedResult = remember(rawText) { parseLLMRecipeDetailed(rawText) }
     val parsed = parsedResult?.recipe
+
+    var importSource by remember { mutableStateOf("Da Gemini") }
+    var importCategoryOverride by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(parsed?.category) {
+        importCategoryOverride = parsed?.category
+    }
+
+    // Manual creation state (Tab 2)
+    var manualTitle by remember { mutableStateOf("") }
+    var manualTime by remember { mutableStateOf("20") }
+    var manualServings by remember { mutableStateOf("2") }
+    var manualCategory by remember { mutableStateOf("Primi") }
+    var manualTags by remember { mutableStateOf("") }
+    var manualIngs by remember { mutableStateOf("") }
+    var manualSteps by remember { mutableStateOf("") }
+
+    fun buildManualRecipe(): Recipe? {
+        val cleanTitle = manualTitle.trim()
+        val parsedIngs = manualIngs.lines().map { it.trim() }.filter { it.isNotEmpty() }.map { parseIngredientLine(it) }
+        val parsedSteps = manualSteps.lines().map { it.trim() }.filter { it.isNotEmpty() }.map { parseStepLine(it, parsedIngs) }
+        if (cleanTitle.isEmpty() || parsedIngs.isEmpty() || parsedSteps.isEmpty()) return null
+        val tags = manualTags.split(",", ";", "#").map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
+        return Recipe(
+            id = "manual_${System.currentTimeMillis()}",
+            title = cleanTitle,
+            category = manualCategory,
+            source = "Personale",
+            timeMin = manualTime.toIntOrNull()?.coerceIn(1, 480) ?: 20,
+            baseServings = manualServings.toIntOrNull()?.coerceIn(1, 20) ?: 2,
+            ingredients = parsedIngs,
+            steps = parsedSteps,
+            tags = tags,
+            createdAt = System.currentTimeMillis()
+        )
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -109,157 +158,308 @@ fun ImportAiSheet(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text("Ricetta da AI", style = MaterialTheme.typography.titleLarge)
+            Text("Nuova ricetta", style = MaterialTheme.typography.titleLarge)
 
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 SegmentedButton(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    shape = SegmentedButtonDefaults.itemShape(0, 2)
-                ) { Text("Incolla ricetta") }
+                    shape = SegmentedButtonDefaults.itemShape(0, 3)
+                ) { Text("Incolla AI") }
                 SegmentedButton(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    shape = SegmentedButtonDefaults.itemShape(1, 2)
-                ) { Text("Prompt per AI") }
+                    shape = SegmentedButtonDefaults.itemShape(1, 3)
+                ) { Text("Prompt") }
+                SegmentedButton(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
+                    shape = SegmentedButtonDefaults.itemShape(2, 3)
+                ) { Text("Manuale") }
             }
 
-            if (selectedTab == 0) {
-                OutlinedTextField(
-                    value = rawText,
-                    onValueChange = { rawText = it },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 140.dp, max = 220.dp),
-                    placeholder = {
-                        Text("Incolla qui la ricetta da Gemini, ChatGPT o Claude. Riconosce dosi, q.b., frazioni, intervalli e [timer: X min]…")
-                    },
-                    shape = RoundedCornerShape(16.dp)
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilledTonalButton(
-                        onClick = {
-                            clipboard.getText()?.text?.let { rawText = it }
+            when (selectedTab) {
+                0 -> {
+                    OutlinedTextField(
+                        value = rawText,
+                        onValueChange = { rawText = it },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 136.dp, max = 210.dp),
+                        placeholder = {
+                            Text("Incolla qui la ricetta da Gemini, ChatGPT o Claude. Riconosce dosi, q.b., frazioni, intervalli e [timer: X min]…")
                         },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text("Incolla appunti")
-                    }
-                    OutlinedButton(
-                        onClick = { rawText = LLM_PRESET_RISOTTO },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text("Prova esempio")
-                    }
-                }
+                        shape = RoundedCornerShape(16.dp)
+                    )
 
-                if (parsedResult != null) {
-                    val p = parsedResult.recipe
-                    val timersCount = p.steps.count { it.durationSec != null }
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(p.title, style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "${p.ingredients.size} ingredienti · ${p.steps.size} passi · $timersCount timer · ${p.baseServings} porz. · ${p.timeMin} min",
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                            if (parsedResult.unrecognizedIngredients.isNotEmpty()) {
+                        FilledTonalButton(
+                            onClick = {
+                                clipboard.getText()?.text?.let { rawText = it }
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Incolla appunti")
+                        }
+                        OutlinedButton(
+                            onClick = { rawText = LLM_PRESET_RISOTTO },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("Prova esempio")
+                        }
+                    }
+
+                    if (parsedResult != null && parsed != null) {
+                        val timersCount = parsed.steps.sumOf { it.allDurationsSec.size }
+                        val effectiveCategory = importCategoryOverride ?: parsed.category
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(parsed.title, style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    "Importati senza quantità (${parsedResult.unrecognizedIngredients.size}): ${parsedResult.unrecognizedIngredients.take(2).joinToString(", ")}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                    "${parsed.ingredients.size} ingredienti · ${parsed.steps.size} passi · $timersCount timer · ${parsed.baseServings} porz. · ${parsed.timeMin} min",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                                if (parsedResult.unrecognizedIngredients.isNotEmpty()) {
+                                    Text(
+                                        "Senza quantità (${parsedResult.unrecognizedIngredients.size}): ${parsedResult.unrecognizedIngredients.take(2).joinToString(", ")}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Editable source & category chips right before saving
+                        Text("Fonte", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            RECIPE_SOURCES.forEach { src ->
+                                FilterChip(
+                                    selected = importSource == src,
+                                    onClick = { importSource = src },
+                                    label = { Text(src) }
+                                )
+                            }
+                        }
+
+                        Text("Categoria", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ALL_CATEGORIES.forEach { cat ->
+                                FilterChip(
+                                    selected = effectiveCategory == cat,
+                                    onClick = { importCategoryOverride = cat },
+                                    label = { Text(cat) }
                                 )
                             }
                         }
                     }
-                }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    FilledTonalButton(
-                        onClick = { parsed?.let { onSave(it, false) } },
-                        enabled = parsed != null,
-                        modifier = Modifier.weight(1f).height(52.dp),
-                        shape = RoundedCornerShape(14.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text("Salva", fontWeight = FontWeight.Bold)
+                        FilledTonalButton(
+                            onClick = {
+                                parsed?.let {
+                                    onSave(
+                                        it.copy(
+                                            source = importSource,
+                                            category = importCategoryOverride ?: it.category
+                                        ),
+                                        false
+                                    )
+                                }
+                            },
+                            enabled = parsed != null,
+                            modifier = Modifier.weight(1f).height(52.dp),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text("Salva", fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = {
+                                parsed?.let {
+                                    onSave(
+                                        it.copy(
+                                            source = importSource,
+                                            category = importCategoryOverride ?: it.category
+                                        ),
+                                        true
+                                    )
+                                }
+                            },
+                            enabled = parsed != null,
+                            modifier = Modifier.weight(1.25f).height(52.dp),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text("Salva e cucina", fontWeight = FontWeight.Bold)
+                        }
                     }
-                    Button(
-                        onClick = { parsed?.let { onSave(it, true) } },
-                        enabled = parsed != null,
-                        modifier = Modifier.weight(1.25f).height(52.dp),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Text("Salva e cucina", fontWeight = FontWeight.Bold)
+                }
+
+                1 -> {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !promptSystemMode,
+                            onClick = { promptSystemMode = false },
+                            label = { Text("Formatta fine chat") }
+                        )
+                        FilterChip(
+                            selected = promptSystemMode,
+                            onClick = { promptSystemMode = true },
+                            label = { Text("Istruzioni fisse (Gem / GPT)") }
+                        )
                     }
-                }
-            } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = !promptSystemMode,
-                        onClick = { promptSystemMode = false },
-                        label = { Text("Formatta fine chat") }
-                    )
-                    FilterChip(
-                        selected = promptSystemMode,
-                        onClick = { promptSystemMode = true },
-                        label = { Text("Istruzioni fisse (Gem / GPT)") }
-                    )
-                }
 
-                Text(
-                    text = if (!promptSystemMode) {
-                        "Dopo aver discusso e rifinito la ricetta con l'AI, incolla questo prompt per fargliela riscrivere pronta per Foglia."
-                    } else {
-                        "Salva queste istruzioni una volta sola in un Gem di Gemini o nelle Custom Instructions di ChatGPT."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                val promptText = remember(promptSystemMode) {
-                    buildPromptTemplate(promptSystemMode)
-                }
-
-                Surface(
-                    color = MaterialTheme.colorScheme.background,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
                     Text(
-                        text = promptText,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp,
-                        modifier = Modifier.padding(14.dp)
+                        text = if (!promptSystemMode) {
+                            "Dopo aver discusso e rifinito la ricetta con l'AI, incolla questo prompt per fargliela riscrivere pronta per Foglia."
+                        } else {
+                            "Salva queste istruzioni una volta sola in un Gem di Gemini o nelle Custom Instructions di ChatGPT."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+
+                    val promptText = remember(promptSystemMode) {
+                        buildPromptTemplate(promptSystemMode)
+                    }
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.background,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = promptText,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            lineHeight = 18.sp,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+
+                    Button(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(promptText))
+                            onPromptCopied()
+                        },
+                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Copia prompt per AI", fontWeight = FontWeight.Bold)
+                    }
                 }
 
-                Button(
-                    onClick = {
-                        clipboard.setText(AnnotatedString(promptText))
-                        onPromptCopied()
-                    },
-                    modifier = Modifier.fillMaxWidth().height(52.dp),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Copia prompt per AI", fontWeight = FontWeight.Bold)
+                else -> {
+                    // Tab 2: Manual creation from scratch
+                    val manualReady = manualTitle.isNotBlank() &&
+                        manualIngs.lines().any { it.isNotBlank() } &&
+                        manualSteps.lines().any { it.isNotBlank() }
+
+                    OutlinedTextField(
+                        value = manualTitle,
+                        onValueChange = { manualTitle = it },
+                        label = { Text("Titolo ricetta") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = manualTime,
+                            onValueChange = { manualTime = it.filter(Char::isDigit) },
+                            label = { Text("Minuti") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        OutlinedTextField(
+                            value = manualServings,
+                            onValueChange = { manualServings = it.filter(Char::isDigit) },
+                            label = { Text("Porzioni") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ALL_CATEGORIES.forEach { cat ->
+                            FilterChip(
+                                selected = manualCategory == cat,
+                                onClick = { manualCategory = cat },
+                                label = { Text(cat) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = manualTags,
+                        onValueChange = { manualTags = it },
+                        label = { Text("Tag (es. veloce, vegetariano)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    OutlinedTextField(
+                        value = manualIngs,
+                        onValueChange = { manualIngs = it },
+                        label = { Text("Ingredienti (uno per riga)") },
+                        placeholder = { Text("200 g pasta\n2 cucchiai olio extravergine") },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    OutlinedTextField(
+                        value = manualSteps,
+                        onValueChange = { manualSteps = it },
+                        label = { Text("Passaggi (uno per riga, usa [timer: X min])") },
+                        placeholder = { Text("Porta a bollore l'acqua e cuoci la pasta. [timer: 9 min]") },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 110.dp),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = { buildManualRecipe()?.let { onSave(it, false) } },
+                            enabled = manualReady,
+                            modifier = Modifier.weight(1f).height(52.dp),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text("Salva", fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = { buildManualRecipe()?.let { onSave(it, true) } },
+                            enabled = manualReady,
+                            modifier = Modifier.weight(1.25f).height(52.dp),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text("Salva e cucina", fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
         }
@@ -335,6 +535,7 @@ fun QuickEditSheet(
     var timeText by remember(recipe.id) { mutableStateOf(recipe.timeMin.toString()) }
     var servingsText by remember(recipe.id) { mutableStateOf(recipe.baseServings.toString()) }
     var category by remember(recipe.id) { mutableStateOf(recipe.category) }
+    var source by remember(recipe.id) { mutableStateOf(recipe.source) }
     var tagsText by remember(recipe.id) { mutableStateOf(recipe.tags.joinToString(", ")) }
     var confirmDelete by remember { mutableStateOf(false) }
 
@@ -349,16 +550,11 @@ fun QuickEditSheet(
     var stepsText by remember(recipe.id) {
         mutableStateOf(
             recipe.steps.joinToString("\n") { st ->
-                if (st.durationSec != null) {
-                    val label = if (st.durationSec >= 60 && st.durationSec % 60 == 0) {
-                        "${st.durationSec / 60} min"
-                    } else {
-                        "${st.durationSec} sec"
-                    }
-                    "${st.text} [timer: $label]"
-                } else {
-                    st.text
+                val timers = st.allDurationsSec.joinToString("") { sec ->
+                    val label = if (sec >= 60 && sec % 60 == 0) "${sec / 60} min" else "$sec sec"
+                    " [timer: $label]"
                 }
+                "${st.text}$timers"
             }
         )
     }
@@ -367,7 +563,7 @@ fun QuickEditSheet(
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("Elimina ricetta?") },
-            text = { Text("Vuoi eliminare definitivamente \"${recipe.title}\"?") },
+            text = { Text("Vuoi eliminare \"${recipe.title}\"? Potrai comunque annullare subito dopo dalla barra in basso.") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -443,12 +639,28 @@ fun QuickEditSheet(
                 )
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Primi", "Secondi", "Dolci").forEach { cat ->
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ALL_CATEGORIES.forEach { cat ->
                     FilterChip(
                         selected = category == cat,
                         onClick = { category = cat },
                         label = { Text(cat) }
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                RECIPE_SOURCES.forEach { src ->
+                    FilterChip(
+                        selected = source == src,
+                        onClick = { source = src },
+                        label = { Text(src) }
                     )
                 }
             }
@@ -513,6 +725,7 @@ fun QuickEditSheet(
                                 timeMin = timeText.toIntOrNull()?.coerceIn(1, 480) ?: recipe.timeMin,
                                 baseServings = servingsText.toIntOrNull()?.coerceIn(1, 20) ?: recipe.baseServings,
                                 category = category,
+                                source = source,
                                 tags = parsedTags,
                                 ingredients = parsedIngs,
                                 steps = parsedSteps
@@ -621,13 +834,15 @@ fun CookIngredientsSheet(
                             )
                         }
                     }
-                    Spacer(Modifier.width(12.dp))
+                    Spacer(Modifier.width(8.dp))
                     Text(
                         text = qty,
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.width(84.dp)
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.width(82.dp)
                     )
+                    Spacer(Modifier.width(12.dp))
                     Text(
                         text = ing.name,
                         style = MaterialTheme.typography.bodyLarge,
@@ -815,13 +1030,15 @@ fun AddToShoppingSheet(
                             )
                         }
                     }
-                    Spacer(Modifier.width(12.dp))
+                    Spacer(Modifier.width(8.dp))
                     Text(
                         text = qty,
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.width(84.dp)
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.width(82.dp)
                     )
+                    Spacer(Modifier.width(12.dp))
                     Text(
                         text = ing.name,
                         style = MaterialTheme.typography.bodyLarge,
@@ -840,6 +1057,252 @@ fun AddToShoppingSheet(
                 shape = RoundedCornerShape(14.dp)
             ) {
                 Text("Aggiungi ${selected.size} ingredienti", fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun AiRefineSheet(
+    recipe: Recipe,
+    onDismiss: () -> Unit,
+    onSharePrompt: (String) -> Unit,
+    onCopied: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
+
+    var selectedPreset by remember { mutableStateOf<AiRefinePreset?>(AiRefinePreset.VEGETARIAN) }
+    var customRequest by remember { mutableStateOf("") }
+
+    val prompt = remember(recipe, selectedPreset, customRequest) {
+        buildAiRefinePrompt(recipe, selectedPreset, customRequest)
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 22.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
+                Text("Affina con AI", style = MaterialTheme.typography.titleLarge)
+            }
+            Text(
+                "Scegli una variante o scrivi cosa vuoi cambiare: il prompt include la ricetta, i tuoi appunti e il formato pronto da re-importare in Foglia.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                AiRefinePreset.entries.forEach { preset ->
+                    FilterChip(
+                        selected = selectedPreset == preset,
+                        onClick = {
+                            selectedPreset = if (selectedPreset == preset) null else preset
+                        },
+                        label = { Text(preset.label) }
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = customRequest,
+                onValueChange = { customRequest = it },
+                label = { Text("Richiesta extra (opzionale)") },
+                placeholder = { Text("es. Sostituisci il pecorino con lievito alimentare, aggiungi più proteine…") },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            )
+
+            Surface(
+                color = MaterialTheme.colorScheme.background,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = prompt,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.5.sp,
+                    lineHeight = 17.sp,
+                    maxLines = 12,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                FilledTonalButton(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(prompt))
+                        onCopied()
+                    },
+                    modifier = Modifier.weight(1f).height(50.dp),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Copia")
+                }
+                Button(
+                    onClick = { onSharePrompt(prompt) },
+                    modifier = Modifier.weight(1.25f).height(50.dp),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Invia all'AI", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TonightSuggestionSheet(
+    recipes: List<Recipe>,
+    onDismiss: () -> Unit,
+    onSelectRecipe: (String) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var maxTimeMin by remember { mutableStateOf<Int?>(null) }
+    var pantryQuery by remember { mutableStateOf("") }
+    var shuffleSeed by remember { mutableIntStateOf(0) }
+
+    val orderedRecipes = remember(recipes, shuffleSeed) {
+        if (shuffleSeed == 0) recipes else recipes.shuffled(kotlin.random.Random(shuffleSeed))
+    }
+
+    val suggestions = remember(orderedRecipes, maxTimeMin, pantryQuery) {
+        suggestRecipesForTonight(
+            recipes = orderedRecipes,
+            maxTimeMin = maxTimeMin,
+            pantryQuery = pantryQuery,
+            limit = 3
+        )
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
+                    Text("Cosa cucino stasera?", style = MaterialTheme.typography.titleLarge)
+                }
+                TextButton(onClick = { shuffleSeed += 1 }) {
+                    Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Mescola")
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(null to "Qualsiasi tempo", 20 to "≤ 20 min", 35 to "≤ 35 min").forEach { (limit, label) ->
+                    FilterChip(
+                        selected = maxTimeMin == limit,
+                        onClick = { maxTimeMin = limit },
+                        label = { Text(label) }
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = pantryQuery,
+                onValueChange = { pantryQuery = it },
+                label = { Text("Ingredienti che hai in frigo (opzionale)") },
+                placeholder = { Text("es. limone, uova, salmone…") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            )
+
+            if (suggestions.isEmpty()) {
+                Text(
+                    "Nessuna ricetta corrisponde a questi filtri. Prova a togliere un ingrediente o ad aumentare il tempo.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 16.dp)
+                )
+            } else {
+                suggestions.forEach { sug ->
+                    Surface(
+                        onClick = { onSelectRecipe(sug.recipe.id) },
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    sug.recipe.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    "${sug.recipe.timeMin} min",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.padding(start = 8.dp)
+                                )
+                            }
+                            Text(
+                                "${sug.recipe.category} · ${sug.recipe.ingredients.size} ingr. · ${sug.recipe.steps.size} passi",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                sug.reason,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
             }
         }
     }

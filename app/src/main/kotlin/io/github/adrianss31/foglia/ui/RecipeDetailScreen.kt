@@ -26,8 +26,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddShoppingCart
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.MoreVert
@@ -63,9 +66,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import io.github.adrianss31.foglia.data.Recipe
 import io.github.adrianss31.foglia.data.formatDurationShort
 import io.github.adrianss31.foglia.data.formatIngredientQuantity
@@ -82,22 +88,61 @@ fun RecipeDetailScreen(
     onOpenEdit: () -> Unit,
     onDuplicate: () -> Unit,
     onOpenShare: () -> Unit,
+    onOpenAiRefine: () -> Unit,
     onOpenAddToShopping: () -> Unit,
     onMarkCooked: () -> Unit,
     onResetProgress: () -> Unit,
     onPickPhoto: () -> Unit,
+    onRemovePhoto: () -> Unit,
     onEditRecipeNote: () -> Unit,
     onEditStepNote: (Int) -> Unit,
     onAdjustServings: (Int) -> Unit,
     onToggleIngredient: (Int) -> Unit,
     onStartTimer: (Int, String, Int) -> Unit,
-    onStartCook: () -> Unit
+    onStartCookAtStep: (Int) -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
     val factor = currentServings.toDouble() / recipe.baseServings.coerceAtLeast(1)
     var showOverflow by remember { mutableStateOf(false) }
+    var showFullscreenPhoto by remember { mutableStateOf(false) }
     val lastCookedLabel = remember(recipe.lastCookedAt) { formatLastCookedDate(recipe.lastCookedAt) }
     val hasProgress = currentServings != recipe.baseServings || checkedIndices.isNotEmpty()
+
+    if (showFullscreenPhoto && recipe.photo != null) {
+        Dialog(
+            onDismissRequest = { showFullscreenPhoto = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.94f))
+                    .clickable { showFullscreenPhoto = false },
+                contentAlignment = Alignment.Center
+            ) {
+                RecipePhotoImage(
+                    photoRef = recipe.photo,
+                    contentDescription = recipe.title,
+                    reqSizePx = 1600,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                )
+                IconButton(
+                    onClick = { showFullscreenPhoto = false },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(16.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.5f))
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Chiudi foto", tint = Color.White)
+                }
+            }
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -113,8 +158,12 @@ fun RecipeDetailScreen(
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Indietro")
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onOpenShare) {
-                        Icon(Icons.Rounded.Share, contentDescription = "Condividi ricetta")
+                    IconButton(onClick = onOpenAiRefine) {
+                        Icon(
+                            Icons.Rounded.AutoAwesome,
+                            contentDescription = "Affina con AI",
+                            tint = MaterialTheme.colorScheme.tertiary
+                        )
                     }
                     IconButton(onClick = onOpenEdit) {
                         Icon(Icons.Rounded.Edit, contentDescription = "Modifica rapida")
@@ -131,6 +180,22 @@ fun RecipeDetailScreen(
                             Icon(Icons.Rounded.MoreVert, contentDescription = "Altre azioni")
                         }
                         DropdownMenu(expanded = showOverflow, onDismissRequest = { showOverflow = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Condividi in Markdown") },
+                                leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                                onClick = {
+                                    showOverflow = false
+                                    onOpenShare()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Chiedi variante all'AI") },
+                                leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
+                                onClick = {
+                                    showOverflow = false
+                                    onOpenAiRefine()
+                                }
+                            )
                             DropdownMenuItem(
                                 text = { Text("Aggiungi alla lista spesa") },
                                 leadingIcon = { Icon(Icons.Rounded.AddShoppingCart, contentDescription = null) },
@@ -184,6 +249,7 @@ fun RecipeDetailScreen(
                             .height(196.dp)
                             .clip(RoundedCornerShape(20.dp))
                             .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                            .clickable { showFullscreenPhoto = true }
                     ) {
                         RecipePhotoImage(
                             photoRef = recipe.photo,
@@ -191,22 +257,40 @@ fun RecipeDetailScreen(
                             reqSizePx = 1000,
                             modifier = Modifier.fillMaxSize()
                         )
-                        Surface(
-                            onClick = onPickPhoto,
-                            color = Color(0xCC16241B),
-                            contentColor = Color(0xFFF8FAF5),
-                            shape = CircleShape,
+                        Row(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(10.dp)
+                                .padding(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            Surface(
+                                onClick = onRemovePhoto,
+                                color = Color(0xCC16241B),
+                                contentColor = Color(0xFFF8FAF5),
+                                shape = CircleShape
                             ) {
-                                Icon(Icons.Rounded.PhotoCamera, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Text("Cambia foto", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Rimuovi foto", modifier = Modifier.size(15.dp))
+                                }
+                            }
+                            Surface(
+                                onClick = onPickPhoto,
+                                color = Color(0xCC16241B),
+                                contentColor = Color(0xFFF8FAF5),
+                                shape = CircleShape
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(Icons.Rounded.PhotoCamera, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Text("Cambia foto", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                     }
@@ -245,7 +329,7 @@ fun RecipeDetailScreen(
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            "${recipe.timeMin} min · ${recipe.category}",
+                            "${recipe.timeMin} min · ${recipe.category} · ${recipe.source}",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -281,7 +365,7 @@ fun RecipeDetailScreen(
                     }
                 }
 
-                // Tags (#7)
+                // Tags
                 if (recipe.tags.isNotEmpty()) {
                     Spacer(Modifier.height(10.dp))
                     FlowRow(
@@ -408,13 +492,15 @@ fun RecipeDetailScreen(
                                 )
                             }
                         }
-                        Spacer(Modifier.width(10.dp))
+                        Spacer(Modifier.width(8.dp))
                         Text(
-                            qty,
+                            text = qty,
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.width(84.dp)
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.width(82.dp)
                         )
+                        Spacer(Modifier.width(12.dp))
                         Text(
                             ing.name,
                             style = MaterialTheme.typography.bodyLarge,
@@ -427,7 +513,7 @@ fun RecipeDetailScreen(
 
                 Spacer(Modifier.height(24.dp))
 
-                // Steps Preview
+                // Steps Preview (tap any step number/row to jump directly into Cook Mode from that step)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -435,8 +521,8 @@ fun RecipeDetailScreen(
                 ) {
                     Text("Preparazione", style = MaterialTheme.typography.titleLarge)
                     Text(
-                        "${recipe.steps.size} passi",
-                        style = MaterialTheme.typography.labelMedium,
+                        "${recipe.steps.size} passi · tocca per cucinare da lì",
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -445,7 +531,11 @@ fun RecipeDetailScreen(
 
                 recipe.steps.forEachIndexed { idx, st ->
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onStartCookAtStep(idx) }
+                            .padding(vertical = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.Top
                     ) {
@@ -493,30 +583,38 @@ fun RecipeDetailScreen(
                                     onClick = { onEditStepNote(idx) }
                                 )
                             }
-                            if (st.durationSec != null) {
-                                Surface(
-                                    onClick = {
-                                        onStartTimer(
-                                            st.durationSec,
-                                            "Passo ${idx + 1} · ${recipe.title.substringBefore(" ")}",
-                                            idx
-                                        )
-                                    },
-                                    color = MaterialTheme.colorScheme.tertiaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                                    shape = CircleShape
+                            val stepTimers = st.allDurationsSec
+                            if (stepTimers.isNotEmpty()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.Timer, contentDescription = null, modifier = Modifier.size(14.dp))
-                                        Text(
-                                            "Timer ${formatDurationShort(st.durationSec)}",
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
+                                    stepTimers.forEach { sec ->
+                                        Surface(
+                                            onClick = {
+                                                onStartTimer(
+                                                    sec,
+                                                    "Passo ${idx + 1} · ${recipe.title.substringBefore(" ")}",
+                                                    idx
+                                                )
+                                            },
+                                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                            shape = CircleShape
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Timer, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                Text(
+                                                    "Timer ${formatDurationShort(sec)}",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -537,7 +635,7 @@ fun RecipeDetailScreen(
                 .navigationBarsPadding()
         ) {
             Button(
-                onClick = onStartCook,
+                onClick = { onStartCookAtStep(0) },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.tertiary,
                     contentColor = MaterialTheme.colorScheme.onTertiary

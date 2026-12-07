@@ -199,5 +199,88 @@ class RecipeModelsTest {
         assertNull(r.lastCookedAt)
         assertEquals(0, r.cookedCount)
         assertNull(r.ingredients.first().maxAmount)
+        assertTrue(r.steps.first().extraDurationsSec.isEmpty())
+    }
+
+    @Test
+    fun parseStepLine_supportsMultipleTimersAndRoundTrips() {
+        val step = parseStepLine(
+            "1. Cuoci coperto e poi fai riposare. [timer: 10 min] [timer: 5 min]",
+            emptyList()
+        )
+        assertEquals(600, step.durationSec)
+        assertEquals(listOf(300), step.extraDurationsSec)
+        assertEquals(listOf(600, 300), step.allDurationsSec)
+        assertFalse(step.text.contains("[timer:"))
+
+        val recipe = Recipe(
+            id = "multi",
+            title = "Test Multi Timer",
+            category = "Piatti unici",
+            ingredients = listOf(Ingredient(200.0, "g", "Riso")),
+            steps = listOf(step)
+        )
+        val md = toFogliaMarkdown(recipe)
+        assertTrue(md.contains("[timer: 10 min] [timer: 5 min]"))
+        val reparsed = parseLLMRecipe(md)
+        assertNotNull(reparsed)
+        assertEquals("Piatti unici", reparsed!!.category)
+        assertEquals(listOf(600, 300), reparsed.steps.first().allDurationsSec)
+    }
+
+    @Test
+    fun mergeShoppingItems_normalizesSingularPluralAndPromotesMassAndVolume() {
+        val existing = listOf(
+            ShoppingItem(id = "1", name = "Olio", amount = 1.0, unit = "cucchiaio"),
+            ShoppingItem(id = "2", name = "Farina", amount = 600.0, unit = "g"),
+            ShoppingItem(id = "3", name = "Brodo", amount = 700.0, unit = "ml")
+        )
+        val incoming = listOf(
+            ShoppingItem(id = "4", name = "olio", amount = 2.0, unit = "cucchiai"),
+            ShoppingItem(id = "5", name = "farina", amount = 500.0, unit = "gr"),
+            ShoppingItem(id = "6", name = "brodo", amount = 500.0, unit = "ml")
+        )
+        val merged = mergeShoppingItems(existing, incoming)
+        assertEquals(3, merged.size)
+        assertEquals(3.0, merged[0].amount!!, 0.001)
+        assertEquals("cucchiai", merged[0].unit)
+        assertEquals(1.1, merged[1].amount!!, 0.001)
+        assertEquals("kg", merged[1].unit)
+        assertEquals(1.2, merged[2].amount!!, 0.001)
+        assertEquals("l", merged[2].unit)
+    }
+
+    @Test
+    fun parseManualShoppingItem_andAisleInference() {
+        val item = parseManualShoppingItem("200 g pomodori datterini")
+        assertNotNull(item)
+        assertEquals(200.0, item!!.amount!!, 0.001)
+        assertEquals("g", item.unit)
+        assertEquals(ShoppingAisle.ORTOFRUTTA, inferShoppingAisle(item.name))
+        assertEquals(ShoppingAisle.LATTICINI, inferShoppingAisle("Parmigiano Reggiano"))
+        assertEquals(ShoppingAisle.CARNE_PESCE, inferShoppingAisle("Salmone fresco"))
+        assertEquals(ShoppingAisle.DISPENSA, inferShoppingAisle("Riso Carnaroli"))
+    }
+
+    @Test
+    fun buildAiRefinePrompt_includesNotesAndPresetInstruction() {
+        val recipe = INITIAL_RECIPES.first()
+        val prompt = buildAiRefinePrompt(recipe, AiRefinePreset.VEGETARIAN, "aggiungi limone")
+        assertTrue(prompt.contains(AiRefinePreset.VEGETARIAN.instruction))
+        assertTrue(prompt.contains("aggiungi limone"))
+        assertTrue(prompt.contains("padella di acciaio"))
+        assertTrue(prompt.contains("# Cacio e Pepe Cremosa"))
+    }
+
+    @Test
+    fun suggestRecipesForTonight_prioritizesPantryMatchesAndTimeLimit() {
+        val suggestions = suggestRecipesForTonight(
+            recipes = INITIAL_RECIPES,
+            maxTimeMin = 20,
+            pantryQuery = "salmone, limone"
+        )
+        assertTrue(suggestions.isNotEmpty())
+        assertEquals("salmone-miso", suggestions.first().recipe.id)
+        assertEquals(2, suggestions.first().matchedIngredients.size)
     }
 }

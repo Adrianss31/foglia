@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="import_ai"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_import_short"
+        android:shortcutLongLabel="@string/shortcut_import_long">
+        <intent
+            android:action="io.github.adrianss31.foglia.ACTION_IMPORT_AI"
+            android:targetPackage="io.github.adrianss31.foglia"
+            android:targetClass="io.github.adrianss31.foglia.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="shopping_list"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_shopping_short"
+        android:shortcutLongLabel="@string/shortcut_shopping_long">
+        <intent
+            android:action="io.github.adrianss31.foglia.ACTION_SHOPPING"
+            android:targetPackage="io.github.adrianss31.foglia"
+            android:targetClass="io.github.adrianss31.foglia.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="tonight"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_tonight_short"
+        android:shortcutLongLabel="@string/shortcut_tonight_long">
+        <intent
+            android:action="io.github.adrianss31.foglia.ACTION_TONIGHT"
+            android:targetPackage="io.github.adrianss31.foglia"
+            android:targetClass="io.github.adrianss31.foglia.MainActivity" />
+    </shortcut>
+</shortcuts>

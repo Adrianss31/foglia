@@ -1,3 +1,9 @@
 <resources>
     <string name="app_name">Foglia</string>
+    <string name="shortcut_import_short">Incolla da AI</string>
+    <string name="shortcut_import_long">Incolla ricetta da AI</string>
+    <string name="shortcut_shopping_short">Lista spesa</string>
+    <string name="shortcut_shopping_long">Apri lista della spesa</string>
+    <string name="shortcut_tonight_short">Stasera</string>
+    <string name="shortcut_tonight_long">Cosa cucino stasera?</string>
 </resources>

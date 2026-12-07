@@ -2,6 +2,7 @@ package io.github.adrianss31.foglia
 
 import android.content.Intent
 import android.os.Bundle
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -20,7 +21,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        handleShareIntent(intent)
+        handleIncomingIntent(intent)
 
         setContent {
             val systemDark = isSystemInDarkTheme()
@@ -35,15 +36,44 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleShareIntent(intent)
+        handleIncomingIntent(intent)
     }
 
-    private fun handleShareIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            val shared = intent.getStringExtra(Intent.EXTRA_TEXT)
-            if (!shared.isNullOrBlank()) {
-                viewModel.onSharedTextReceived(shared)
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (viewModel.isCookModeActive && event.action == KeyEvent.ACTION_DOWN) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                    viewModel.emitVolumeStepDelta(+1)
+                    return true
+                }
+                KeyEvent.KEYCODE_VOLUME_UP -> {
+                    viewModel.emitVolumeStepDelta(-1)
+                    return true
+                }
             }
         }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        when (intent?.action) {
+            Intent.ACTION_SEND -> {
+                if (intent.type == "text/plain") {
+                    val shared = intent.getStringExtra(Intent.EXTRA_TEXT)
+                    if (!shared.isNullOrBlank()) {
+                        viewModel.onSharedTextReceived(shared)
+                    }
+                }
+            }
+            ACTION_IMPORT_AI -> viewModel.onShortcutActionReceived("import_ai")
+            ACTION_SHOPPING -> viewModel.onShortcutActionReceived("shopping")
+            ACTION_TONIGHT -> viewModel.onShortcutActionReceived("tonight")
+        }
+    }
+
+    companion object {
+        const val ACTION_IMPORT_AI = "io.github.adrianss31.foglia.ACTION_IMPORT_AI"
+        const val ACTION_SHOPPING = "io.github.adrianss31.foglia.ACTION_SHOPPING"
+        const val ACTION_TONIGHT = "io.github.adrianss31.foglia.ACTION_TONIGHT"
     }
 }

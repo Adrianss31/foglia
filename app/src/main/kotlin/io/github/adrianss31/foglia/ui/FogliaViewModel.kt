@@ -13,12 +13,23 @@ import io.github.adrianss31.foglia.data.ShoppingItem
 import io.github.adrianss31.foglia.data.createRecipeCopy
 import io.github.adrianss31.foglia.data.formatDurationShort
 import io.github.adrianss31.foglia.data.mergeShoppingItems
+import io.github.adrianss31.foglia.data.parseManualShoppingItem
 import io.github.adrianss31.foglia.timer.TimerManager
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+
+data class SnackbarEvent(
+    val id: Long = System.nanoTime(),
+    val message: String,
+    val actionLabel: String? = null,
+    val onAction: (() -> Unit)? = null
+)
 
 class FogliaViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -51,8 +62,17 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     private val _incomingSharedText = MutableStateFlow<String?>(null)
     val incomingSharedText: StateFlow<String?> = _incomingSharedText.asStateFlow()
 
-    private val _snackbarMessage = MutableStateFlow<String?>(null)
-    val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
+    private val _incomingShortcutAction = MutableStateFlow<String?>(null)
+    val incomingShortcutAction: StateFlow<String?> = _incomingShortcutAction.asStateFlow()
+
+    private val _snackbarEvent = MutableStateFlow<SnackbarEvent?>(null)
+    val snackbarEvent: StateFlow<SnackbarEvent?> = _snackbarEvent.asStateFlow()
+
+    private val _volumeStepEvents = MutableSharedFlow<Int>(extraBufferCapacity = 8)
+    val volumeStepEvents: SharedFlow<Int> = _volumeStepEvents.asSharedFlow()
+
+    @Volatile
+    var isCookModeActive: Boolean = false
 
     init {
         TimerManager.ensureInitialized(appCtx)
@@ -105,12 +125,12 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { repo.saveShoppingList(updated) }
     }
 
-    fun showSnackbar(msg: String) {
-        _snackbarMessage.value = msg
+    fun showSnackbar(msg: String, actionLabel: String? = null, onAction: (() -> Unit)? = null) {
+        _snackbarEvent.value = SnackbarEvent(message = msg, actionLabel = actionLabel, onAction = onAction)
     }
 
     fun clearSnackbar() {
-        _snackbarMessage.value = null
+        _snackbarEvent.value = null
     }
 
     fun onSharedTextReceived(text: String) {
@@ -121,6 +141,18 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun consumeSharedText() {
         _incomingSharedText.value = null
+    }
+
+    fun onShortcutActionReceived(action: String) {
+        _incomingShortcutAction.value = action
+    }
+
+    fun consumeShortcutAction() {
+        _incomingShortcutAction.value = null
+    }
+
+    fun emitVolumeStepDelta(delta: Int) {
+        _volumeStepEvents.tryEmit(delta)
     }
 
     fun toggleDarkTheme(currentDark: Boolean) {
@@ -153,12 +185,26 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun deleteRecipe(recipeId: String) {
-        val target = _recipes.value.firstOrNull { it.id == recipeId }
-        persistRecipes(_recipes.value.filterNot { it.id == recipeId })
+        val previousList = _recipes.value
+        val target = previousList.firstOrNull { it.id == recipeId } ?: return
+        val prevServings = _servingsMap.value[recipeId]
+        val prevChecked = _checkedIngs.value[recipeId]
+
+        persistRecipes(previousList.filterNot { it.id == recipeId })
         _servingsMap.update { it - recipeId }
         _checkedIngs.update { it - recipeId }
         persistPrefs()
-        if (target != null) showSnackbar("Eliminata: ${target.title}")
+
+        showSnackbar(
+            msg = "Eliminata: ${target.title}",
+            actionLabel = "Annulla",
+            onAction = {
+                persistRecipes(previousList)
+                if (prevServings != null) _servingsMap.update { it + (recipeId to prevServings) }
+                if (prevChecked != null) _checkedIngs.update { it + (recipeId to prevChecked) }
+                persistPrefs()
+            }
+        )
     }
 
     fun duplicateRecipe(recipeId: String): Recipe? {
@@ -229,6 +275,14 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun removePhoto(recipeId: String) {
+        val next = _recipes.value.map {
+            if (it.id == recipeId) it.copy(photo = null) else it
+        }
+        persistRecipes(next)
+        showSnackbar("Foto rimossa")
+    }
+
     fun adjustServings(recipe: Recipe, delta: Int) {
         val current = _servingsMap.value[recipe.id] ?: recipe.baseServings
         val next = (current + delta).coerceIn(1, 16)
@@ -252,7 +306,7 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         showSnackbar("Porzioni e spunte ripristinate")
     }
 
-    // Shopping list (#6)
+    // Shopping list
     fun addRecipeIngredientsToShopping(recipe: Recipe, selectedIndices: Set<Int>, currentServings: Int) {
         if (selectedIndices.isEmpty()) return
         val factor = currentServings.toDouble() / recipe.baseServings.coerceAtLeast(1)
@@ -274,27 +328,53 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         showSnackbar("Aggiunti ${incoming.size} ingredienti alla lista spesa")
     }
 
+    fun addManualShoppingItem(rawText: String) {
+        val item = parseManualShoppingItem(rawText) ?: return
+        val merged = mergeShoppingItems(_shoppingItems.value, listOf(item))
+        persistShopping(merged)
+        showSnackbar("Aggiunto: ${item.name}")
+    }
+
     fun toggleShoppingItem(id: String) {
         val next = _shoppingItems.value.map { if (it.id == id) it.copy(checked = !it.checked) else it }
         persistShopping(next)
     }
 
     fun removeShoppingItem(id: String) {
-        persistShopping(_shoppingItems.value.filterNot { it.id == id })
+        val prev = _shoppingItems.value
+        val target = prev.firstOrNull { it.id == id } ?: return
+        persistShopping(prev.filterNot { it.id == id })
+        showSnackbar(
+            msg = "Rimossa: ${target.name}",
+            actionLabel = "Annulla",
+            onAction = { persistShopping(prev) }
+        )
     }
 
     fun clearCheckedShoppingItems() {
-        val remaining = _shoppingItems.value.filterNot { it.checked }
+        val prev = _shoppingItems.value
+        val remaining = prev.filterNot { it.checked }
+        if (remaining.size == prev.size) return
         persistShopping(remaining)
-        showSnackbar("Voci spuntate rimosse")
+        showSnackbar(
+            msg = "Voci spuntate rimosse",
+            actionLabel = "Annulla",
+            onAction = { persistShopping(prev) }
+        )
     }
 
     fun clearAllShoppingItems() {
+        val prev = _shoppingItems.value
+        if (prev.isEmpty()) return
         persistShopping(emptyList())
-        showSnackbar("Lista della spesa svuotata")
+        showSnackbar(
+            msg = "Lista della spesa svuotata",
+            actionLabel = "Annulla",
+            onAction = { persistShopping(prev) }
+        )
     }
 
-    // Timers (#1, #14)
+    // Timers
     fun startTimer(seconds: Int, label: String, recipeId: String? = null, stepIndex: Int? = null) {
         TimerManager.startTimer(appCtx, seconds, label, recipeId, stepIndex)
         showSnackbar("Timer avviato: ${formatDurationShort(seconds)}")

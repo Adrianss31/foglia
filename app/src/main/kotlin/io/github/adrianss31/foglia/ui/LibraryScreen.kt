@@ -27,13 +27,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.automirrored.rounded.ViewList
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Eco
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Upload
@@ -42,6 +45,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +54,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -64,6 +69,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.adrianss31.foglia.data.ALL_CATEGORIES
 import io.github.adrianss31.foglia.data.ActiveTimer
 import io.github.adrianss31.foglia.data.LibrarySortOrder
 import io.github.adrianss31.foglia.data.Recipe
@@ -85,31 +91,41 @@ fun LibraryScreen(
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onOpenImportAi: () -> Unit,
+    onOpenTonight: () -> Unit,
     onOpenTimers: () -> Unit,
     onOpenRecipe: (String) -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf("all") }
     var selectedTag by remember { mutableStateOf<String?>(null) }
-    var showBackupMenu by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
 
     val availableTags = remember(recipes) {
         recipes.flatMap { it.tags }.distinct().sorted()
     }
 
+    val visibleCategories = remember(recipes) {
+        val core = listOf("Primi", "Secondi", "Dolci")
+        val usedExtra = recipes.map { it.category }.distinct().filter { it !in core && it in ALL_CATEGORIES }
+        core + usedExtra
+    }
+
+    val hasActiveFilters = selectedFilter != "all" || selectedTag != null || searchQuery.isNotBlank()
+
     val filtered = remember(recipes, searchQuery, selectedFilter, selectedTag, onlyFavorites, sortOrder) {
         val q = searchQuery.trim().lowercase()
         val base = recipes.filter { r ->
             if (onlyFavorites && !r.favorite) return@filter false
             if (selectedFilter == "fast" && r.timeMin > 20) return@filter false
-            if (selectedFilter in listOf("Primi", "Secondi", "Dolci") && r.category != selectedFilter) return@filter false
+            if (selectedFilter in ALL_CATEGORIES && r.category != selectedFilter) return@filter false
             if (selectedTag != null && selectedTag !in r.tags) return@filter false
             if (q.isNotEmpty()) {
                 val matchTitle = r.title.lowercase().contains(q)
                 val matchIng = r.ingredients.any { it.name.lowercase().contains(q) }
                 val matchTag = r.tags.any { it.lowercase().contains(q) }
-                if (!matchTitle && !matchIng && !matchTag) return@filter false
+                val matchCat = r.category.lowercase().contains(q)
+                if (!matchTitle && !matchIng && !matchTag && !matchCat) return@filter false
             }
             true
         }
@@ -130,7 +146,7 @@ fun LibraryScreen(
             .statusBarsPadding()
             .padding(bottom = contentPadding.calculateBottomPadding())
     ) {
-        // Top App Bar
+        // Top App Bar (cleaner hierarchy: Tonight + Grid + Sort + Overflow)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -151,6 +167,15 @@ fun LibraryScreen(
                 )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (recipes.isNotEmpty()) {
+                    IconButton(onClick = onOpenTonight) {
+                        Icon(
+                            Icons.Rounded.AutoAwesome,
+                            contentDescription = "Cosa cucino stasera?",
+                            tint = MaterialTheme.colorScheme.tertiary
+                        )
+                    }
+                }
                 IconButton(onClick = onToggleGridMode) {
                     Icon(
                         if (gridMode) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
@@ -179,15 +204,29 @@ fun LibraryScreen(
                     }
                 }
                 Box {
-                    IconButton(onClick = { showBackupMenu = true }) {
-                        Icon(Icons.Rounded.Download, contentDescription = "Backup locale")
+                    IconButton(onClick = { showOverflowMenu = true }) {
+                        Icon(Icons.Rounded.MoreVert, contentDescription = "Impostazioni e backup")
                     }
-                    DropdownMenu(expanded = showBackupMenu, onDismissRequest = { showBackupMenu = false }) {
+                    DropdownMenu(expanded = showOverflowMenu, onDismissRequest = { showOverflowMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text(if (isDark) "Tema chiaro" else "Tema scuro") },
+                            leadingIcon = {
+                                Icon(
+                                    if (isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                                    contentDescription = null
+                                )
+                            },
+                            onClick = {
+                                showOverflowMenu = false
+                                onToggleTheme()
+                            }
+                        )
+                        HorizontalDivider()
                         DropdownMenuItem(
                             text = { Text("Esporta backup JSON") },
                             leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },
                             onClick = {
-                                showBackupMenu = false
+                                showOverflowMenu = false
                                 onExportBackup()
                             }
                         )
@@ -195,22 +234,16 @@ fun LibraryScreen(
                             text = { Text("Importa backup JSON") },
                             leadingIcon = { Icon(Icons.Rounded.Upload, contentDescription = null) },
                             onClick = {
-                                showBackupMenu = false
+                                showOverflowMenu = false
                                 onImportBackup()
                             }
                         )
                     }
                 }
-                IconButton(onClick = onToggleTheme) {
-                    Icon(
-                        if (isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                        contentDescription = "Cambia tema"
-                    )
-                }
             }
         }
 
-        // Empty Library State (#4)
+        // Empty Library State
         if (recipes.isEmpty() && !onlyFavorites) {
             ActiveTimerMiniBanner(timersFlow = timersFlow, onOpenTimers = onOpenTimers)
             Column(
@@ -263,7 +296,7 @@ fun LibraryScreen(
             return
         }
 
-        // Search Bar
+        // Search Bar with clear button
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
@@ -272,6 +305,13 @@ fun LibraryScreen(
                 .padding(horizontal = 16.dp),
             singleLine = true,
             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { searchQuery = "" }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Cancella ricerca")
+                    }
+                }
+            },
             placeholder = { Text("Cerca ricetta, ingrediente o tag…") },
             shape = CircleShape,
             colors = OutlinedTextFieldDefaults.colors(
@@ -283,7 +323,7 @@ fun LibraryScreen(
 
         Spacer(Modifier.height(10.dp))
 
-        // Category + Tag Filter Chips
+        // Row 1: Category & Time Filter Chips
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -291,19 +331,15 @@ fun LibraryScreen(
                 .padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            listOf(
-                "all" to "Tutte",
-                "fast" to "≤ 20 min",
-                "Primi" to "Primi",
-                "Secondi" to "Secondi",
-                "Dolci" to "Dolci"
-            ).forEach { (key, label) ->
+            val primaryFilters = buildList {
+                add("all" to "Tutte")
+                add("fast" to "≤ 20 min")
+                visibleCategories.forEach { add(it to it) }
+            }
+            primaryFilters.forEach { (key, label) ->
                 FilterChip(
-                    selected = selectedFilter == key && selectedTag == null,
-                    onClick = {
-                        selectedFilter = key
-                        selectedTag = null
-                    },
+                    selected = selectedFilter == key,
+                    onClick = { selectedFilter = key },
                     label = { Text(label) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -311,22 +347,35 @@ fun LibraryScreen(
                     )
                 )
             }
-            availableTags.forEach { tag ->
-                FilterChip(
-                    selected = selectedTag == tag,
-                    onClick = {
-                        selectedTag = if (selectedTag == tag) null else tag
-                    },
-                    label = { Text("#$tag") },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
+        }
+
+        // Row 2: Tag Filter Chips (separated cleanly from categories, combinable)
+        if (availableTags.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                availableTags.forEach { tag ->
+                    FilterChip(
+                        selected = selectedTag == tag,
+                        onClick = {
+                            selectedTag = if (selectedTag == tag) null else tag
+                        },
+                        label = { Text("#$tag", style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
                     )
-                )
+                }
             }
         }
 
-        // Subtle sort indicator row (#12)
+        // Subtle sort + count + reset row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -334,11 +383,29 @@ fun LibraryScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                "${filtered.size} ${if (filtered.size == 1) "ricetta" else "ricette"}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    "${filtered.size} ${if (filtered.size == 1) "ricetta" else "ricette"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (hasActiveFilters) {
+                    TextButton(
+                        onClick = {
+                            selectedFilter = "all"
+                            selectedTag = null
+                            searchQuery = ""
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.height(26.dp)
+                    ) {
+                        Text("Resetta filtri", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
             Text(
                 "Ordine: ${sortOrder.label}",
                 style = MaterialTheme.typography.labelSmall,

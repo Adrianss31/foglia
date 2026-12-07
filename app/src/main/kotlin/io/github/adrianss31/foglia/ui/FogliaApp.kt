@@ -23,7 +23,9 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Book
@@ -34,11 +36,16 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -47,6 +54,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -72,6 +80,9 @@ fun FogliaApp(
     isDark: Boolean
 ) {
     val context = LocalContext.current
+    val config = LocalConfiguration.current
+    val useNavRail = config.screenWidthDp >= 600
+
     val recipes by viewModel.recipes.collectAsState()
     val servingsMap by viewModel.servingsMap.collectAsState()
     val checkedMap by viewModel.checkedIngs.collectAsState()
@@ -79,7 +90,8 @@ fun FogliaApp(
     val gridMode by viewModel.libraryGridMode.collectAsState()
     val sortOrder by viewModel.librarySortOrder.collectAsState()
     val sharedText by viewModel.incomingSharedText.collectAsState()
-    val snackbarMsg by viewModel.snackbarMessage.collectAsState()
+    val shortcutAction by viewModel.incomingShortcutAction.collectAsState()
+    val snackbarEvent by viewModel.snackbarEvent.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -94,7 +106,19 @@ fun FogliaApp(
     var showEditSheet by remember { mutableStateOf(false) }
     var showCookIngsSheet by remember { mutableStateOf(false) }
     var showShareSheet by remember { mutableStateOf(false) }
+    var showAiRefineSheet by remember { mutableStateOf(false) }
     var showAddToShoppingSheet by remember { mutableStateOf(false) }
+    var showTonightSheet by remember { mutableStateOf(false) }
+
+    // Keep MainActivity volume-key hook synced with Cook Mode state
+    DisposableEffect(currentScreen) {
+        viewModel.isCookModeActive = (currentScreen == AppScreen.COOK)
+        onDispose {
+            if (currentScreen == AppScreen.COOK) {
+                viewModel.isCookModeActive = false
+            }
+        }
+    }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -135,23 +159,51 @@ fun FogliaApp(
         }
     }
 
-    LaunchedEffect(snackbarMsg) {
-        val msg = snackbarMsg
-        if (msg != null) {
-            snackbarHostState.showSnackbar(msg)
-            viewModel.clearSnackbar()
+    LaunchedEffect(shortcutAction) {
+        when (shortcutAction) {
+            "import_ai" -> {
+                importInitialText = ""
+                showImportSheet = true
+                viewModel.consumeShortcutAction()
+            }
+            "shopping" -> {
+                activeTab = "shopping"
+                currentScreen = AppScreen.SHOPPING
+                viewModel.consumeShortcutAction()
+            }
+            "tonight" -> {
+                activeTab = "library"
+                currentScreen = AppScreen.LIBRARY
+                showTonightSheet = true
+                viewModel.consumeShortcutAction()
+            }
         }
+    }
+
+    LaunchedEffect(snackbarEvent?.id) {
+        val ev = snackbarEvent ?: return@LaunchedEffect
+        val result = snackbarHostState.showSnackbar(
+            message = ev.message,
+            actionLabel = ev.actionLabel,
+            withDismissAction = ev.actionLabel != null,
+            duration = if (ev.actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short
+        )
+        if (result == SnackbarResult.ActionPerformed) {
+            ev.onAction?.invoke()
+        }
+        viewModel.clearSnackbar()
     }
 
     val activeRecipe = recipes.firstOrNull { it.id == currentRecipeId }
 
-    // #4: If the active recipe was deleted or library became empty while on Detail/Cook, return safely to Library
+    // If the active recipe was deleted or library became empty while on Detail/Cook, return safely to Library
     LaunchedEffect(recipes, currentRecipeId, currentScreen) {
         if ((currentScreen == AppScreen.DETAIL || currentScreen == AppScreen.COOK) && activeRecipe == null) {
             currentScreen = AppScreen.LIBRARY
             showEditSheet = false
             showCookIngsSheet = false
             showShareSheet = false
+            showAiRefineSheet = false
             showAddToShoppingSheet = false
             noteTarget = null
         }
@@ -206,14 +258,16 @@ fun FogliaApp(
         }
     }
 
+    val showTopLevelNav = currentScreen == AppScreen.LIBRARY ||
+        currentScreen == AppScreen.SHOPPING ||
+        currentScreen == AppScreen.TIMERS
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
             AnimatedVisibility(
-                visible = currentScreen == AppScreen.LIBRARY ||
-                    currentScreen == AppScreen.SHOPPING ||
-                    currentScreen == AppScreen.TIMERS,
+                visible = showTopLevelNav && !useNavRail,
                 enter = slideInVertically(tween(240, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(200)),
                 exit = slideOutVertically(tween(180)) { it } + fadeOut(tween(140))
             ) {
@@ -280,150 +334,209 @@ fun FogliaApp(
             }
         }
     ) { innerPadding ->
-        AnimatedContent(
-            targetState = currentScreen,
-            modifier = Modifier.fillMaxSize(),
-            transitionSpec = {
-                when {
-                    targetState.depth > initialState.depth -> {
-                        (slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) { it / 3 } +
-                            fadeIn(tween(240))) togetherWith
-                            (slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it / 5 } +
-                                fadeOut(tween(160)))
-                    }
-                    targetState.depth < initialState.depth -> {
-                        (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { -it / 5 } +
-                            fadeIn(tween(220))) togetherWith
-                            (slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 3 } +
-                                fadeOut(tween(160)))
-                    }
-                    else -> {
-                        (fadeIn(tween(220)) + scaleIn(tween(220), initialScale = 0.97f)) togetherWith
-                            fadeOut(tween(140))
-                    }
-                }
-            },
-            label = "FogliaScreenTransition"
-        ) { screen ->
-            when (screen) {
-                AppScreen.LIBRARY -> LibraryScreen(
-                    recipes = recipes,
-                    timersFlow = viewModel.timers,
-                    onlyFavorites = activeTab == "favorites",
-                    isDark = isDark,
-                    gridMode = gridMode,
-                    sortOrder = sortOrder,
-                    contentPadding = innerPadding,
-                    onToggleTheme = { viewModel.toggleDarkTheme(isDark) },
-                    onToggleGridMode = { viewModel.toggleLibraryGridMode() },
-                    onChangeSortOrder = viewModel::setLibrarySortOrder,
-                    onExportBackup = { exportLauncher.launch("foglia-ricette-backup.json") },
-                    onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
-                    onOpenImportAi = {
-                        importInitialText = ""
-                        showImportSheet = true
-                    },
-                    onOpenTimers = {
-                        activeTab = "timers"
-                        currentScreen = AppScreen.TIMERS
-                    },
-                    onOpenRecipe = { id ->
-                        currentRecipeId = id
-                        currentScreen = AppScreen.DETAIL
-                    }
-                )
-
-                AppScreen.SHOPPING -> ShoppingListScreen(
-                    items = shoppingItems,
-                    contentPadding = innerPadding,
-                    onToggleItem = viewModel::toggleShoppingItem,
-                    onRemoveItem = viewModel::removeShoppingItem,
-                    onClearChecked = viewModel::clearCheckedShoppingItems,
-                    onClearAll = viewModel::clearAllShoppingItems,
-                    onShareList = {
-                        val text = formatShoppingListText(shoppingItems)
-                        if (text.isNotBlank()) {
-                            launchPlainTextShare(text, "Condividi lista della spesa")
-                        }
-                    }
-                )
-
-                AppScreen.TIMERS -> TimersScreen(
-                    timersFlow = viewModel.timers,
-                    contentPadding = innerPadding,
-                    onStartQuick = { sec ->
-                        ensureNotificationPermissionAndStartTimer(sec, "Timer rapido ${sec / 60} min")
-                    },
-                    onToggle = viewModel::toggleTimer,
-                    onAddMinute = viewModel::addMinuteToTimer,
-                    onRemove = viewModel::removeTimer
-                )
-
-                AppScreen.DETAIL -> if (activeRecipe != null) {
-                    RecipeDetailScreen(
-                        recipe = activeRecipe,
-                        isDark = isDark,
-                        currentServings = servingsMap[activeRecipe.id] ?: activeRecipe.baseServings,
-                        checkedIndices = checkedMap[activeRecipe.id] ?: emptySet(),
-                        onBack = { currentScreen = AppScreen.LIBRARY },
-                        onToggleFavorite = { viewModel.toggleFavorite(activeRecipe.id) },
-                        onOpenEdit = { showEditSheet = true },
-                        onDuplicate = {
-                            viewModel.duplicateRecipe(activeRecipe.id)?.let { copy ->
-                                currentRecipeId = copy.id
-                            }
+        Row(modifier = Modifier.fillMaxSize()) {
+            if (showTopLevelNav && useNavRail) {
+                NavigationRail(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.padding(top = 8.dp)
+                ) {
+                    NavigationRailItem(
+                        selected = currentScreen == AppScreen.LIBRARY && activeTab == "library",
+                        onClick = {
+                            activeTab = "library"
+                            currentScreen = AppScreen.LIBRARY
                         },
-                        onOpenShare = { showShareSheet = true },
-                        onOpenAddToShopping = { showAddToShoppingSheet = true },
-                        onMarkCooked = {
-                            viewModel.markRecipeCooked(activeRecipe.id)
-                            viewModel.showSnackbar("Segnata come cucinata oggi")
+                        icon = { Icon(Icons.Rounded.Book, contentDescription = null) },
+                        label = { Text("Ricette") }
+                    )
+                    NavigationRailItem(
+                        selected = currentScreen == AppScreen.SHOPPING,
+                        onClick = {
+                            activeTab = "shopping"
+                            currentScreen = AppScreen.SHOPPING
                         },
-                        onResetProgress = { viewModel.resetRecipeProgress(activeRecipe.id) },
-                        onPickPhoto = {
-                            photoPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
+                        icon = { ShoppingNavIcon(shoppingFlow = viewModel.shoppingItems) },
+                        label = { Text("Spesa") }
+                    )
+                    NavigationRailItem(
+                        selected = currentScreen == AppScreen.TIMERS,
+                        onClick = {
+                            activeTab = "timers"
+                            currentScreen = AppScreen.TIMERS
                         },
-                        onEditRecipeNote = { noteTarget = NoteTarget.RecipeNote },
-                        onEditStepNote = { idx -> noteTarget = NoteTarget.StepNote(idx) },
-                        onAdjustServings = { delta -> viewModel.adjustServings(activeRecipe, delta) },
-                        onToggleIngredient = { idx -> viewModel.toggleIngredientChecked(activeRecipe.id, idx) },
-                        onStartTimer = { sec, label, stepIdx ->
-                            ensureNotificationPermissionAndStartTimer(sec, label, activeRecipe.id, stepIdx)
+                        icon = { TimerNavIcon(timersFlow = viewModel.timers) },
+                        label = { Text("Timer") }
+                    )
+                    NavigationRailItem(
+                        selected = currentScreen == AppScreen.LIBRARY && activeTab == "favorites",
+                        onClick = {
+                            activeTab = "favorites"
+                            currentScreen = AppScreen.LIBRARY
                         },
-                        onStartCook = {
-                            cookInitialStep = 0
-                            currentScreen = AppScreen.COOK
-                        }
+                        icon = { Icon(Icons.Rounded.Star, contentDescription = null) },
+                        label = { Text("Preferite") }
                     )
                 }
+            }
 
-                AppScreen.COOK -> if (activeRecipe != null) {
-                    CookModeScreen(
-                        recipe = activeRecipe,
-                        isDark = isDark,
-                        initialStep = cookInitialStep,
-                        currentServings = servingsMap[activeRecipe.id] ?: activeRecipe.baseServings,
-                        checkedIndices = checkedMap[activeRecipe.id] ?: emptySet(),
+            AnimatedContent(
+                targetState = currentScreen,
+                modifier = Modifier.weight(1f).fillMaxSize(),
+                transitionSpec = {
+                    when {
+                        targetState.depth > initialState.depth -> {
+                            (slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) { it / 3 } +
+                                fadeIn(tween(240))) togetherWith
+                                (slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it / 5 } +
+                                    fadeOut(tween(160)))
+                        }
+                        targetState.depth < initialState.depth -> {
+                            (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { -it / 5 } +
+                                fadeIn(tween(220))) togetherWith
+                                (slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 3 } +
+                                    fadeOut(tween(160)))
+                        }
+                        else -> {
+                            (fadeIn(tween(220)) + scaleIn(tween(220), initialScale = 0.97f)) togetherWith
+                                fadeOut(tween(140))
+                        }
+                    }
+                },
+                label = "FogliaScreenTransition"
+            ) { screen ->
+                when (screen) {
+                    AppScreen.LIBRARY -> LibraryScreen(
+                        recipes = recipes,
                         timersFlow = viewModel.timers,
-                        onClose = { currentScreen = AppScreen.DETAIL },
-                        onToggleIngredient = { idx -> viewModel.toggleIngredientChecked(activeRecipe.id, idx) },
-                        onStartTimer = { sec, label, stepIdx ->
-                            ensureNotificationPermissionAndStartTimer(sec, label, activeRecipe.id, stepIdx)
+                        onlyFavorites = activeTab == "favorites",
+                        isDark = isDark,
+                        gridMode = gridMode,
+                        sortOrder = sortOrder,
+                        contentPadding = innerPadding,
+                        onToggleTheme = { viewModel.toggleDarkTheme(isDark) },
+                        onToggleGridMode = { viewModel.toggleLibraryGridMode() },
+                        onChangeSortOrder = viewModel::setLibrarySortOrder,
+                        onExportBackup = { exportLauncher.launch("foglia-ricette-backup.json") },
+                        onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
+                        onOpenImportAi = {
+                            importInitialText = ""
+                            showImportSheet = true
                         },
-                        onToggleTimer = viewModel::toggleTimer,
-                        onAddMinuteTimer = viewModel::addMinuteToTimer,
-                        onRemoveTimer = viewModel::removeTimer,
-                        onDismissTimerPrompt = viewModel::dismissTimerPrompt,
-                        onOpenIngredientsSheet = { showCookIngsSheet = true },
-                        onEditStepNote = { idx -> noteTarget = NoteTarget.StepNote(idx) },
-                        onFinishRecipe = {
-                            viewModel.markRecipeCooked(activeRecipe.id)
-                            viewModel.showSnackbar("Ricetta completata — buon appetito!")
+                        onOpenTonight = { showTonightSheet = true },
+                        onOpenTimers = {
+                            activeTab = "timers"
+                            currentScreen = AppScreen.TIMERS
+                        },
+                        onOpenRecipe = { id ->
+                            currentRecipeId = id
                             currentScreen = AppScreen.DETAIL
                         }
                     )
+
+                    AppScreen.SHOPPING -> ShoppingListScreen(
+                        items = shoppingItems,
+                        contentPadding = innerPadding,
+                        onAddManualItem = viewModel::addManualShoppingItem,
+                        onToggleItem = viewModel::toggleShoppingItem,
+                        onRemoveItem = viewModel::removeShoppingItem,
+                        onClearChecked = viewModel::clearCheckedShoppingItems,
+                        onClearAll = viewModel::clearAllShoppingItems,
+                        onShareList = {
+                            val text = formatShoppingListText(shoppingItems)
+                            if (text.isNotBlank()) {
+                                launchPlainTextShare(text, "Condividi lista della spesa")
+                            }
+                        }
+                    )
+
+                    AppScreen.TIMERS -> TimersScreen(
+                        timersFlow = viewModel.timers,
+                        contentPadding = innerPadding,
+                        onStartCustomTimer = { sec, label ->
+                            ensureNotificationPermissionAndStartTimer(sec, label)
+                        },
+                        onToggle = viewModel::toggleTimer,
+                        onAddMinute = viewModel::addMinuteToTimer,
+                        onRemove = viewModel::removeTimer,
+                        onOpenTimerRecipe = { recipeId, stepIdx ->
+                            if (recipes.any { it.id == recipeId }) {
+                                currentRecipeId = recipeId
+                                cookInitialStep = stepIdx
+                                currentScreen = AppScreen.COOK
+                            }
+                        }
+                    )
+
+                    AppScreen.DETAIL -> if (activeRecipe != null) {
+                        RecipeDetailScreen(
+                            recipe = activeRecipe,
+                            isDark = isDark,
+                            currentServings = servingsMap[activeRecipe.id] ?: activeRecipe.baseServings,
+                            checkedIndices = checkedMap[activeRecipe.id] ?: emptySet(),
+                            onBack = { currentScreen = AppScreen.LIBRARY },
+                            onToggleFavorite = { viewModel.toggleFavorite(activeRecipe.id) },
+                            onOpenEdit = { showEditSheet = true },
+                            onDuplicate = {
+                                viewModel.duplicateRecipe(activeRecipe.id)?.let { copy ->
+                                    currentRecipeId = copy.id
+                                }
+                            },
+                            onOpenShare = { showShareSheet = true },
+                            onOpenAiRefine = { showAiRefineSheet = true },
+                            onOpenAddToShopping = { showAddToShoppingSheet = true },
+                            onMarkCooked = {
+                                viewModel.markRecipeCooked(activeRecipe.id)
+                                viewModel.showSnackbar("Segnata come cucinata oggi")
+                            },
+                            onResetProgress = { viewModel.resetRecipeProgress(activeRecipe.id) },
+                            onPickPhoto = {
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            onRemovePhoto = { viewModel.removePhoto(activeRecipe.id) },
+                            onEditRecipeNote = { noteTarget = NoteTarget.RecipeNote },
+                            onEditStepNote = { idx -> noteTarget = NoteTarget.StepNote(idx) },
+                            onAdjustServings = { delta -> viewModel.adjustServings(activeRecipe, delta) },
+                            onToggleIngredient = { idx -> viewModel.toggleIngredientChecked(activeRecipe.id, idx) },
+                            onStartTimer = { sec, label, stepIdx ->
+                                ensureNotificationPermissionAndStartTimer(sec, label, activeRecipe.id, stepIdx)
+                            },
+                            onStartCookAtStep = { stepIdx ->
+                                cookInitialStep = stepIdx
+                                currentScreen = AppScreen.COOK
+                            }
+                        )
+                    }
+
+                    AppScreen.COOK -> if (activeRecipe != null) {
+                        CookModeScreen(
+                            recipe = activeRecipe,
+                            isDark = isDark,
+                            initialStep = cookInitialStep,
+                            currentServings = servingsMap[activeRecipe.id] ?: activeRecipe.baseServings,
+                            checkedIndices = checkedMap[activeRecipe.id] ?: emptySet(),
+                            timersFlow = viewModel.timers,
+                            volumeStepEvents = viewModel.volumeStepEvents,
+                            onClose = { currentScreen = AppScreen.DETAIL },
+                            onToggleIngredient = { idx -> viewModel.toggleIngredientChecked(activeRecipe.id, idx) },
+                            onStartTimer = { sec, label, stepIdx ->
+                                ensureNotificationPermissionAndStartTimer(sec, label, activeRecipe.id, stepIdx)
+                            },
+                            onToggleTimer = viewModel::toggleTimer,
+                            onAddMinuteTimer = viewModel::addMinuteToTimer,
+                            onRemoveTimer = viewModel::removeTimer,
+                            onDismissTimerPrompt = viewModel::dismissTimerPrompt,
+                            onOpenIngredientsSheet = { showCookIngsSheet = true },
+                            onEditStepNote = { idx -> noteTarget = NoteTarget.StepNote(idx) },
+                            onEditRecipeNote = { noteTarget = NoteTarget.RecipeNote },
+                            onFinishRecipe = {
+                                viewModel.markRecipeCooked(activeRecipe.id)
+                                viewModel.showSnackbar("Ricetta completata — buon appetito!")
+                                currentScreen = AppScreen.DETAIL
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -516,6 +629,21 @@ fun FogliaApp(
         )
     }
 
+    if (showAiRefineSheet && activeRecipe != null) {
+        AiRefineSheet(
+            recipe = activeRecipe,
+            onDismiss = { showAiRefineSheet = false },
+            onSharePrompt = { prompt ->
+                showAiRefineSheet = false
+                launchPlainTextShare(prompt, "Affina ${activeRecipe.title} con AI")
+            },
+            onCopied = {
+                showAiRefineSheet = false
+                viewModel.showSnackbar("Prompt copiato! Incollalo su Gemini, ChatGPT o Claude")
+            }
+        )
+    }
+
     if (showAddToShoppingSheet && activeRecipe != null) {
         val servings = servingsMap[activeRecipe.id] ?: activeRecipe.baseServings
         AddToShoppingSheet(
@@ -525,6 +653,18 @@ fun FogliaApp(
             onConfirm = { indices ->
                 viewModel.addRecipeIngredientsToShopping(activeRecipe, indices, servings)
                 showAddToShoppingSheet = false
+            }
+        )
+    }
+
+    if (showTonightSheet) {
+        TonightSuggestionSheet(
+            recipes = recipes,
+            onDismiss = { showTonightSheet = false },
+            onSelectRecipe = { id ->
+                showTonightSheet = false
+                currentRecipeId = id
+                currentScreen = AppScreen.DETAIL
             }
         )
     }
