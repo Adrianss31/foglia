@@ -74,6 +74,7 @@ import io.github.adrianss31.foglia.data.ALL_CATEGORIES
 import io.github.adrianss31.foglia.data.ActiveTimer
 import io.github.adrianss31.foglia.data.LibrarySortOrder
 import io.github.adrianss31.foglia.data.Recipe
+import io.github.adrianss31.foglia.data.matchesRecipeSearch
 import io.github.adrianss31.foglia.ui.theme.categoryColor
 import kotlinx.coroutines.flow.StateFlow
 
@@ -117,19 +118,12 @@ fun LibraryScreen(
     val hasActiveFilters = selectedFilter != "all" || selectedTag != null || searchQuery.isNotBlank()
 
     val filtered = remember(recipes, searchQuery, selectedFilter, selectedTag, onlyFavorites, sortOrder) {
-        val q = searchQuery.trim().lowercase()
         val base = recipes.filter { r ->
             if (onlyFavorites && !r.favorite) return@filter false
             if (selectedFilter == "fast" && r.timeMin > 20) return@filter false
             if (selectedFilter in ALL_CATEGORIES && r.category != selectedFilter) return@filter false
             if (selectedTag != null && selectedTag !in r.tags) return@filter false
-            if (q.isNotEmpty()) {
-                val matchTitle = r.title.lowercase().contains(q)
-                val matchIng = r.ingredients.any { it.name.lowercase().contains(q) }
-                val matchTag = r.tags.any { it.lowercase().contains(q) }
-                val matchCat = r.category.lowercase().contains(q)
-                if (!matchTitle && !matchIng && !matchTag && !matchCat) return@filter false
-            }
+            if (searchQuery.isNotBlank() && !matchesRecipeSearch(r, searchQuery)) return@filter false
             true
         }
         when (sortOrder) {

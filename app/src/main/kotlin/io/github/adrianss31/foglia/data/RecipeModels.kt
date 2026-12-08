@@ -2,6 +2,7 @@ package io.github.adrianss31.foglia.data
 
 import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
+import java.text.Normalizer
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -211,7 +212,52 @@ fun formatClock(seconds: Int): String {
 
 fun formatDurationShort(seconds: Int): String {
     val s = seconds.coerceAtLeast(0)
-    return if (s < 60) "$s sec" else if (s % 60 == 0) "${s / 60} min" else "${s / 60}m ${s % 60}s"
+    return when {
+        s < 60 -> "$s sec"
+        s >= 3600 -> {
+            val h = s / 3600
+            val m = (s % 3600) / 60
+            if (m == 0) "${h}h" else "${h}h ${m}m"
+        }
+        s % 60 == 0 -> "${s / 60} min"
+        else -> "${s / 60}m ${s % 60}s"
+    }
+}
+
+private val DIACRITICS_REGEX = Regex("""\p{Mn}+""")
+
+fun normalizeForSearch(text: String): String {
+    if (text.isBlank()) return ""
+    val decomposed = Normalizer.normalize(text.trim(), Normalizer.Form.NFD)
+    return DIACRITICS_REGEX.replace(decomposed, "").lowercase()
+}
+
+fun matchesRecipeSearch(recipe: Recipe, query: String): Boolean {
+    val q = normalizeForSearch(query)
+    if (q.isEmpty()) return true
+    if (normalizeForSearch(recipe.title).contains(q)) return true
+    if (normalizeForSearch(recipe.category).contains(q)) return true
+    if (recipe.note.isNotBlank() && normalizeForSearch(recipe.note).contains(q)) return true
+    if (recipe.ingredients.any { normalizeForSearch(it.name).contains(q) }) return true
+    if (recipe.tags.any { normalizeForSearch(it).contains(q) }) return true
+    if (recipe.steps.any { st ->
+            normalizeForSearch(st.text).contains(q) ||
+                (st.note.isNotBlank() && normalizeForSearch(st.note).contains(q))
+        }
+    ) return true
+    return false
+}
+
+fun updatedServingsAfterRecipeEdit(
+    currentServingsMap: Map<String, Int>,
+    previous: Recipe?,
+    updated: Recipe
+): Map<String, Int> {
+    return if (previous != null && previous.baseServings != updated.baseServings) {
+        currentServingsMap - updated.id
+    } else {
+        currentServingsMap
+    }
 }
 
 private const val NUM_TOKEN = """(?:\d+\s+[½¼¾⅓⅔⅛]|\d+[½¼¾⅓⅔⅛]|\d+\s+\d+/\d+|\d+/\d+|\d+(?:[.,]\d+)?|[½¼¾⅓⅔⅛])"""
@@ -238,12 +284,12 @@ private val QB_PREFIX_REGEX = Regex("""^(?:q\.?\s*b\.?|quanto\s+basta)\s+(?:di\s
 private val QB_SUFFIX_REGEX = Regex("""^(.+?)\s*(?:,\s*|\s+)(?:q\.?\s*b\.?|quanto\s+basta)\.?$""", RegexOption.IGNORE_CASE)
 
 private val BRACKET_TIMER_REGEX = Regex(
-    """\[timer:\s*(\d+)\s*(minuti|minuto|min|secondi|sec)\]""",
+    """\[timer:\s*(?:(\d+)\s*(?:ore|ora|h\b)(?:\s*(?:e\s*)?(\d+)\s*(?:minuti|minuto|min|m\b))?|(\d+)\s*(minuti|minuto|min|secondi|sec))\]""",
     RegexOption.IGNORE_CASE
 )
 
 private val NATURAL_TIMER_REGEX = Regex(
-    """(\d+)\s*(minuti|minuto|min\b)""",
+    """(?:(\d+)\s*(?:ore|ora|h\b)(?:\s*(?:e\s*)?(\d+)\s*(?:minuti|minuto|min|m\b))?|(\d+)\s*(minuti|minuto|min\b))""",
     RegexOption.IGNORE_CASE
 )
 
@@ -464,19 +510,33 @@ fun parseStepLine(rawLine: String, ingredients: List<Ingredient>, existingNote: 
     val bracketMatches = BRACKET_TIMER_REGEX.findAll(cleanStep).toList()
     if (bracketMatches.isNotEmpty()) {
         for (m in bracketMatches) {
-            val value = m.groupValues[1].toIntOrNull()
-            val unit = m.groupValues[2]
-            if (value != null && value > 0) {
-                durations += if (unit.contains("sec", ignoreCase = true)) value else value * 60
+            val hours = m.groupValues[1].toIntOrNull()
+            if (hours != null) {
+                val mins = m.groupValues[2].toIntOrNull() ?: 0
+                val totalSec = hours * 3600 + mins * 60
+                if (totalSec > 0) durations += totalSec
+            } else {
+                val value = m.groupValues[3].toIntOrNull()
+                val unit = m.groupValues[4]
+                if (value != null && value > 0) {
+                    durations += if (unit.contains("sec", ignoreCase = true)) value else value * 60
+                }
             }
             cleanStep = cleanStep.replace(m.value, "")
         }
         cleanStep = cleanStep.replace(Regex("""\s{2,}"""), " ").trim()
     } else {
         for (natMatch in NATURAL_TIMER_REGEX.findAll(cleanStep)) {
-            val mins = natMatch.groupValues[1].toIntOrNull()
-            if (mins != null && mins > 0) {
-                durations += mins * 60
+            val hours = natMatch.groupValues[1].toIntOrNull()
+            if (hours != null) {
+                val mins = natMatch.groupValues[2].toIntOrNull() ?: 0
+                val totalSec = hours * 3600 + mins * 60
+                if (totalSec > 0) durations += totalSec
+            } else {
+                val mins = natMatch.groupValues[3].toIntOrNull()
+                if (mins != null && mins > 0) {
+                    durations += mins * 60
+                }
             }
         }
     }

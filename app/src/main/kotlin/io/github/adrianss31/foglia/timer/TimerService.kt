@@ -41,7 +41,7 @@ class TimerService : Service() {
     override fun onCreate() {
         super.onCreate()
         TimerManager.ensureInitialized(this)
-        ensureChannels()
+        ensureChannels(this)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -189,49 +189,13 @@ class TimerService : Service() {
     }
 
     private fun postExpiredNotification(timer: ActiveTimer) {
-        val openIntent = PendingIntent.getActivity(
-            this,
-            timer.id.hashCode() + 2,
-            Intent(this, MainActivity::class.java).apply {
-                action = MainActivity.ACTION_OPEN_TIMER
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                timer.recipeId?.let { putExtra(MainActivity.EXTRA_RECIPE_ID, it) }
-                timer.stepIndex?.let { putExtra(MainActivity.EXTRA_STEP_INDEX, it) }
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val removeIntent = PendingIntent.getService(
-            this,
-            timer.id.hashCode() + 3,
-            Intent(this, TimerService::class.java).apply {
-                action = ACTION_REMOVE
-                putExtra(EXTRA_TIMER_ID, timer.id)
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val notification = NotificationCompat.Builder(this, CHANNEL_ALERT)
-            .setSmallIcon(R.drawable.ic_launcher_monochrome)
-            .setContentTitle("Timer scaduto!")
-            .setContentText(timer.label)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_ALARM)
-            .setAutoCancel(true)
-            .setContentIntent(openIntent)
-            .addAction(0, "Chiudi timer", removeIntent)
-            .build()
-
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(alertNotifId(timer.id), notification)
+        postExpiredNotification(this, timer, expiredWhileOffline = false)
     }
 
     private fun cancelAlertNotification(timerId: String) {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.cancel(alertNotifId(timerId))
     }
-
-    private fun alertNotifId(timerId: String): Int = 2000 + (timerId.hashCode() and 0x7FFF)
 
     private fun playExpirationAlert() {
         serviceScope.launch {
@@ -261,40 +225,6 @@ class TimerService : Service() {
         }
     }
 
-    private fun ensureChannels() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-
-        val ongoing = NotificationChannel(
-            CHANNEL_ONGOING,
-            "Timer in corso",
-            NotificationManager.IMPORTANCE_LOW
-        ).apply {
-            description = "Mostra il conto alla rovescia dei timer di cucina attivi"
-            setShowBadge(false)
-        }
-        nm.createNotificationChannel(ongoing)
-
-        val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-        val alert = NotificationChannel(
-            CHANNEL_ALERT,
-            "Scadenza timer",
-            NotificationManager.IMPORTANCE_HIGH
-        ).apply {
-            description = "Avviso sonoro quando un timer di cucina scade"
-            enableVibration(true)
-            setSound(
-                alarmUri,
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ALARM)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build()
-            )
-        }
-        nm.createNotificationChannel(alert)
-    }
-
     companion object {
         const val CHANNEL_ONGOING = "foglia_timers_ongoing"
         const val CHANNEL_ALERT = "foglia_timers_alert"
@@ -305,5 +235,87 @@ class TimerService : Service() {
         const val ACTION_REMOVE = "io.github.adrianss31.foglia.timer.REMOVE"
         const val ACTION_DISMISS_ALERT = "io.github.adrianss31.foglia.timer.DISMISS_ALERT"
         const val EXTRA_TIMER_ID = "timer_id"
+
+        fun alertNotifId(timerId: String): Int = 2000 + (timerId.hashCode() and 0x7FFF)
+
+        fun ensureChannels(context: Context) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+            val ongoing = NotificationChannel(
+                CHANNEL_ONGOING,
+                "Timer in corso",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Mostra il conto alla rovescia dei timer di cucina attivi"
+                setShowBadge(false)
+            }
+            nm.createNotificationChannel(ongoing)
+
+            val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            val alert = NotificationChannel(
+                CHANNEL_ALERT,
+                "Scadenza timer",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Avviso sonoro quando un timer di cucina scade"
+                enableVibration(true)
+                setSound(
+                    alarmUri,
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+            }
+            nm.createNotificationChannel(alert)
+        }
+
+        fun postExpiredNotification(context: Context, timer: ActiveTimer, expiredWhileOffline: Boolean = false) {
+            ensureChannels(context)
+            val openIntent = PendingIntent.getActivity(
+                context,
+                timer.id.hashCode() + 2,
+                Intent(context, MainActivity::class.java).apply {
+                    action = MainActivity.ACTION_OPEN_TIMER
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    timer.recipeId?.let { putExtra(MainActivity.EXTRA_RECIPE_ID, it) }
+                    timer.stepIndex?.let { putExtra(MainActivity.EXTRA_STEP_INDEX, it) }
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val removeIntent = PendingIntent.getService(
+                context,
+                timer.id.hashCode() + 3,
+                Intent(context, TimerService::class.java).apply {
+                    action = ACTION_REMOVE
+                    putExtra(EXTRA_TIMER_ID, timer.id)
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val title = if (expiredWhileOffline) "Timer scaduto (a dispositivo spento)" else "Timer scaduto!"
+            val text = if (expiredWhileOffline) {
+                "${timer.label} · scaduto durante lo spegnimento"
+            } else {
+                timer.label
+            }
+
+            val notification = NotificationCompat.Builder(context, CHANNEL_ALERT)
+                .setSmallIcon(R.drawable.ic_launcher_monochrome)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setAutoCancel(true)
+                .setContentIntent(openIntent)
+                .addAction(0, "Chiudi timer", removeIntent)
+                .build()
+
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(alertNotifId(timer.id), notification)
+        }
     }
 }

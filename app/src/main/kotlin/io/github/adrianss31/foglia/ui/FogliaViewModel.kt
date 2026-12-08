@@ -17,6 +17,7 @@ import io.github.adrianss31.foglia.data.formatDurationShort
 import io.github.adrianss31.foglia.data.mergeBackupRecipes
 import io.github.adrianss31.foglia.data.mergeShoppingItems
 import io.github.adrianss31.foglia.data.parseManualShoppingItem
+import io.github.adrianss31.foglia.data.updatedServingsAfterRecipeEdit
 import io.github.adrianss31.foglia.timer.TimerManager
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -236,10 +237,14 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateRecipe(updated: Recipe) {
+        val previous = _recipes.value.firstOrNull { it.id == updated.id }
         val next = _recipes.value.map { if (it.id == updated.id) updated else it }
         persistRecipes(next)
-        _servingsMap.update { it - updated.id }
-        persistPrefs()
+        val nextServings = updatedServingsAfterRecipeEdit(_servingsMap.value, previous, updated)
+        if (nextServings != _servingsMap.value) {
+            _servingsMap.value = nextServings
+            persistPrefs()
+        }
         showSnackbar("Ricetta aggiornata")
     }
 

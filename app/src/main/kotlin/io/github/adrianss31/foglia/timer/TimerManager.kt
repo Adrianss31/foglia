@@ -26,18 +26,29 @@ object TimerManager {
     val expiredEvents: SharedFlow<ActiveTimer> = _expiredEvents.asSharedFlow()
 
     @Synchronized
-    fun ensureInitialized(context: Context) {
-        if (initialized) return
+    fun ensureInitialized(context: Context): List<ActiveTimer> {
+        if (initialized) return emptyList()
         val appCtx = context.applicationContext
         repo = FogliaRepository(appCtx)
         val now = System.currentTimeMillis()
-        val restored = repo.loadTimersSync().map { t -> reconcileTimer(t, now) }
+        val (restored, expiredOffline) = reconcileTimersOnBoot(repo.loadTimersSync(), now)
         _timers.value = restored
         repo.saveTimersSync(restored)
         initialized = true
+        if (expiredOffline.isNotEmpty()) {
+            expiredOffline.forEach { t ->
+                _expiredEvents.tryEmit(t)
+                TimerService.postExpiredNotification(appCtx, t, expiredWhileOffline = true)
+            }
+        }
         if (restored.any { it.running && !it.finished }) {
             syncService(appCtx)
         }
+        return expiredOffline
+    }
+
+    fun restoreAfterBoot(context: Context) {
+        ensureInitialized(context)
     }
 
     fun startTimer(
@@ -160,14 +171,26 @@ object TimerManager {
         return newlyFinished
     }
 
-    private fun reconcileTimer(t: ActiveTimer, now: Long): ActiveTimer {
-        if (!t.running || t.finished) return t
-        val rem = computeRemainingSec(t, now)
-        return if (rem <= 0) {
-            t.copy(remainingSec = 0, running = false, finished = true, endAtEpochMs = null)
-        } else {
-            t.copy(remainingSec = rem)
+    internal fun reconcileTimersOnBoot(
+        timers: List<ActiveTimer>,
+        now: Long
+    ): Pair<List<ActiveTimer>, List<ActiveTimer>> {
+        val expiredOffline = mutableListOf<ActiveTimer>()
+        val updated = timers.map { t ->
+            if (!t.running || t.finished) {
+                t
+            } else {
+                val rem = computeRemainingSec(t, now)
+                if (rem <= 0) {
+                    val done = t.copy(remainingSec = 0, running = false, finished = true, endAtEpochMs = null)
+                    expiredOffline += done
+                    done
+                } else {
+                    t.copy(remainingSec = rem)
+                }
+            }
         }
+        return updated to expiredOffline
     }
 
     private fun computeRemainingSec(t: ActiveTimer, now: Long): Int {

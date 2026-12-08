@@ -1,7 +1,12 @@
 package io.github.adrianss31.foglia.ui
 
 import android.app.Activity
+import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -47,6 +52,7 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -56,6 +62,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -91,6 +98,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.util.Locale
 
+private enum class TtsAvailability {
+    INITIALIZING,
+    READY,
+    MISSING_ITALIAN_DATA,
+    UNAVAILABLE
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CookModeScreen(
@@ -122,7 +136,8 @@ fun CookModeScreen(
 
     var wakelockOn by remember { mutableStateOf(true) }
     var showRecipeNote by remember { mutableStateOf(false) }
-    var ttsReady by remember { mutableStateOf(false) }
+    var ttsStatus by remember { mutableStateOf(TtsAvailability.INITIALIZING) }
+    var showTtsInfoDialog by remember { mutableStateOf(false) }
     var isSpeaking by remember { mutableStateOf(false) }
     var ttsEngine by remember { mutableStateOf<TextToSpeech?>(null) }
 
@@ -151,13 +166,42 @@ fun CookModeScreen(
         }
     }
 
-    // Offline Android TextToSpeech (Italian)
+    // Offline Android TextToSpeech (Italian) with UtteranceProgressListener
     DisposableEffect(context) {
+        val mainHandler = Handler(Looper.getMainLooper())
         var engine: TextToSpeech? = null
         engine = TextToSpeech(context.applicationContext) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 val res = engine?.setLanguage(Locale.ITALIAN)
-                ttsReady = res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED
+                val nextStatus = when (res) {
+                    TextToSpeech.LANG_MISSING_DATA, TextToSpeech.LANG_NOT_SUPPORTED -> TtsAvailability.MISSING_ITALIAN_DATA
+                    else -> TtsAvailability.READY
+                }
+                engine?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) {
+                        mainHandler.post { isSpeaking = true }
+                    }
+
+                    override fun onDone(utteranceId: String?) {
+                        mainHandler.post { isSpeaking = false }
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        mainHandler.post { isSpeaking = false }
+                    }
+
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        mainHandler.post { isSpeaking = false }
+                    }
+
+                    override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                        mainHandler.post { isSpeaking = false }
+                    }
+                })
+                mainHandler.post { ttsStatus = nextStatus }
+            } else {
+                mainHandler.post { ttsStatus = TtsAvailability.UNAVAILABLE }
             }
         }
         ttsEngine = engine
@@ -280,13 +324,21 @@ fun CookModeScreen(
                         }
                     }
                 }
-                if (ttsReady) {
+                if (ttsStatus != TtsAvailability.INITIALIZING) {
+                    val ttsReady = ttsStatus == TtsAvailability.READY
                     Surface(
-                        onClick = { toggleSpeakCurrentStep() },
+                        onClick = {
+                            if (ttsReady) {
+                                toggleSpeakCurrentStep()
+                            } else {
+                                showTtsInfoDialog = true
+                            }
+                        },
                         color = if (isSpeaking) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surface,
                         contentColor = if (isSpeaking) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                         border = if (isSpeaking) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        shape = CircleShape
+                        shape = CircleShape,
+                        modifier = Modifier.alpha(if (ttsReady) 1f else 0.55f)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -651,6 +703,51 @@ fun CookModeScreen(
                 }
             }
         }
+    }
+
+    if (showTtsInfoDialog) {
+        val isMissingItalian = ttsStatus == TtsAvailability.MISSING_ITALIAN_DATA
+        AlertDialog(
+            onDismissRequest = { showTtsInfoDialog = false },
+            title = {
+                Text(if (isMissingItalian) "Voce italiana non installata" else "Lettura vocale non disponibile")
+            },
+            text = {
+                Text(
+                    if (isMissingItalian) {
+                        "I dati vocali italiani per la sintesi vocale (TTS) non sono presenti su questo dispositivo. Puoi installarli dalle impostazioni di sistema."
+                    } else {
+                        "Il motore di sintesi vocale (TTS) non è disponibile o non è configurato su questo dispositivo."
+                    }
+                )
+            },
+            confirmButton = {
+                if (isMissingItalian) {
+                    Button(
+                        onClick = {
+                            showTtsInfoDialog = false
+                            val installIntent = Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA)
+                            runCatching { context.startActivity(installIntent) }.onFailure {
+                                runCatching { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                            }
+                        }
+                    ) {
+                        Text("Installa voce")
+                    }
+                } else {
+                    TextButton(onClick = { showTtsInfoDialog = false }) {
+                        Text("OK")
+                    }
+                }
+            },
+            dismissButton = {
+                if (isMissingItalian) {
+                    TextButton(onClick = { showTtsInfoDialog = false }) {
+                        Text("Chiudi")
+                    }
+                }
+            }
+        )
     }
 }
 

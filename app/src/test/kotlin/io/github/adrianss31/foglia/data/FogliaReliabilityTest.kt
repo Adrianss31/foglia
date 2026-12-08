@@ -1,5 +1,6 @@
 package io.github.adrianss31.foglia.data
 
+import io.github.adrianss31.foglia.timer.TimerManager
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -145,5 +146,121 @@ class FogliaReliabilityTest {
         assertEquals(2, rebuilt.size)
         assertEquals("Nota passo 3", rebuilt[0].note)
         assertEquals("Nota passo 2", rebuilt[1].note)
+    }
+
+    // --- Issue #21: Search in notes/steps & accent-insensitive matching ---
+
+    @Test
+    fun matchesRecipeSearch_findsNotesStepsAndIgnoresAccents() {
+        val recipe = Recipe(
+            id = "r-ragu",
+            title = "Ragù alla Bolognese",
+            category = "Primi",
+            note = "Da cuocere nella pentola di coccio con un goccio di caffè",
+            ingredients = listOf(Ingredient(amount = 500.0, unit = "g", name = "Macinato")),
+            steps = listOf(
+                RecipeStep(text = "Sfumare con il vino rosso a fiamma vivace.", note = "Usa Barbera se c'è")
+            )
+        )
+
+        assertTrue(matchesRecipeSearch(recipe, "ragu"))
+        assertTrue(matchesRecipeSearch(recipe, "RAGÙ"))
+        assertTrue(matchesRecipeSearch(recipe, "caffe"))
+        assertTrue(matchesRecipeSearch(recipe, "coccio"))
+        assertTrue(matchesRecipeSearch(recipe, "sfumare"))
+        assertTrue(matchesRecipeSearch(recipe, "barbera"))
+        assertFalse(matchesRecipeSearch(recipe, "cioccolato"))
+    }
+
+    // --- Issue #22: QuickEdit preserves custom servings unless baseServings changes ---
+
+    @Test
+    fun updatedServingsAfterRecipeEdit_preservesUnlessBaseServingsChanged() {
+        val original = Recipe(id = "r1", title = "Carbonara", baseServings = 2)
+        val servingsMap = mapOf("r1" to 6, "r2" to 4)
+
+        val renamed = original.copy(title = "Carbonara Romana")
+        assertEquals(servingsMap, updatedServingsAfterRecipeEdit(servingsMap, original, renamed))
+
+        val rebased = original.copy(baseServings = 4)
+        assertEquals(mapOf("r2" to 4), updatedServingsAfterRecipeEdit(servingsMap, original, rebased))
+    }
+
+    // --- Issue #25: Step timer parser supports hours, hours+minutes, and 'h' ---
+
+    @Test
+    fun parseStepLine_parsesHoursHoursAndMinutesAndShortH() {
+        val rise = parseStepLine("1. Lascia lievitare 2 ore coperto.", emptyList())
+        assertEquals(7200, rise.durationSec)
+
+        val bracketMixed = parseStepLine("2. Cuoci in forno statico. [timer: 1 ora e 30 minuti]", emptyList())
+        assertEquals(5400, bracketMixed.durationSec)
+        assertFalse(bracketMixed.text.contains("[timer:"))
+
+        val shortH = parseStepLine("3. Cuoci 2h a fuoco dolce.", emptyList())
+        assertEquals(7200, shortH.durationSec)
+
+        val bracketHours = parseStepLine("4. Riposa in frigo. [timer: 2 ore]", emptyList())
+        assertEquals(7200, bracketHours.durationSec)
+
+        val minsStillWork = parseStepLine("5. Cuoci la pasta per 10 minuti.", emptyList())
+        assertEquals(600, minsStillWork.durationSec)
+
+        assertEquals("2h", formatDurationShort(7200))
+        assertEquals("1h 30m", formatDurationShort(5400))
+        assertEquals("10 min", formatDurationShort(600))
+    }
+
+    // --- Issue #26: Boot timer reconciliation ---
+
+    @Test
+    fun reconcileTimersOnBoot_notifiesOfflineExpiredAndResumesStillRunningWithoutDuplicates() {
+        val now = 1_000_000L
+        val stillRunning = ActiveTimer(
+            id = "t-run",
+            label = "Lievitazione",
+            totalSec = 3600,
+            remainingSec = 1000,
+            running = true,
+            finished = false,
+            endAtEpochMs = now + 120_000L
+        )
+        val expiredOffline = ActiveTimer(
+            id = "t-exp",
+            label = "Pasta",
+            totalSec = 600,
+            remainingSec = 100,
+            running = true,
+            finished = false,
+            endAtEpochMs = now - 5_000L
+        )
+        val alreadyFinished = ActiveTimer(
+            id = "t-done",
+            label = "Sugo",
+            totalSec = 300,
+            remainingSec = 0,
+            running = false,
+            finished = true,
+            endAtEpochMs = null
+        )
+
+        val (updated, newlyExpired) = TimerManager.reconcileTimersOnBoot(
+            listOf(stillRunning, expiredOffline, alreadyFinished),
+            now
+        )
+
+        assertEquals(3, updated.size)
+        assertEquals(120, updated[0].remainingSec)
+        assertTrue(updated[0].running)
+        assertFalse(updated[0].finished)
+
+        assertTrue(updated[1].finished)
+        assertFalse(updated[1].running)
+        assertEquals(0, updated[1].remainingSec)
+
+        assertTrue(updated[2].finished)
+
+        // Only the timer that expired while offline should trigger a notification
+        assertEquals(listOf("t-exp"), newlyExpired.map { it.id })
     }
 }
