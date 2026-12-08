@@ -5,13 +5,16 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.adrianss31.foglia.data.ActiveTimer
+import io.github.adrianss31.foglia.data.BackupImportMode
 import io.github.adrianss31.foglia.data.FogliaRepository
 import io.github.adrianss31.foglia.data.FogliaUserPrefs
+import io.github.adrianss31.foglia.data.INITIAL_RECIPES
 import io.github.adrianss31.foglia.data.LibrarySortOrder
 import io.github.adrianss31.foglia.data.Recipe
 import io.github.adrianss31.foglia.data.ShoppingItem
 import io.github.adrianss31.foglia.data.createRecipeCopy
 import io.github.adrianss31.foglia.data.formatDurationShort
+import io.github.adrianss31.foglia.data.mergeBackupRecipes
 import io.github.adrianss31.foglia.data.mergeShoppingItems
 import io.github.adrianss31.foglia.data.parseManualShoppingItem
 import io.github.adrianss31.foglia.timer.TimerManager
@@ -28,7 +31,18 @@ data class SnackbarEvent(
     val id: Long = System.nanoTime(),
     val message: String,
     val actionLabel: String? = null,
-    val onAction: (() -> Unit)? = null
+    val onAction: (() -> Unit)? = null,
+    val onDismissed: (() -> Unit)? = null
+)
+
+data class PendingBackupImport(
+    val recipes: List<Recipe>
+)
+
+data class TimerDeepLink(
+    val id: Long = System.nanoTime(),
+    val recipeId: String?,
+    val stepIndex: Int?
 )
 
 class FogliaViewModel(application: Application) : AndroidViewModel(application) {
@@ -65,6 +79,18 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     private val _incomingShortcutAction = MutableStateFlow<String?>(null)
     val incomingShortcutAction: StateFlow<String?> = _incomingShortcutAction.asStateFlow()
 
+    private val _incomingTimerDeepLink = MutableStateFlow<TimerDeepLink?>(null)
+    val incomingTimerDeepLink: StateFlow<TimerDeepLink?> = _incomingTimerDeepLink.asStateFlow()
+
+    private val _pendingBackupImport = MutableStateFlow<PendingBackupImport?>(null)
+    val pendingBackupImport: StateFlow<PendingBackupImport?> = _pendingBackupImport.asStateFlow()
+
+    private val _storageError = MutableStateFlow<String?>(null)
+    val storageError: StateFlow<String?> = _storageError.asStateFlow()
+
+    private val _recipesLoaded = MutableStateFlow(false)
+    val recipesLoaded: StateFlow<Boolean> = _recipesLoaded.asStateFlow()
+
     private val _snackbarEvent = MutableStateFlow<SnackbarEvent?>(null)
     val snackbarEvent: StateFlow<SnackbarEvent?> = _snackbarEvent.asStateFlow()
 
@@ -88,9 +114,18 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
             _shoppingItems.value = repo.loadShoppingList()
         }
         viewModelScope.launch {
-            val loaded = repo.loadRecipes()
-            _recipes.value = loaded
-            loaded.forEach { r ->
+            val result = repo.loadRecipes()
+            _recipes.value = result.recipes
+            _storageError.value = result.loadError
+            _recipesLoaded.value = true
+            if (result.recoveredFromBackup) {
+                showSnackbar("Libreria recuperata dal backup automatico")
+            }
+            if (result.loadError == null) {
+                val activeRefs = result.recipes.mapNotNull { it.photo }.toSet()
+                launch { repo.cleanupOrphanPhotos(activeRefs) }
+            }
+            result.recipes.forEach { r ->
                 val ref = r.photo
                 if (ref != null) {
                     launch { FogliaRepository.loadPhotoBitmap(appCtx, ref, 220) }
@@ -125,8 +160,18 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch { repo.saveShoppingList(updated) }
     }
 
-    fun showSnackbar(msg: String, actionLabel: String? = null, onAction: (() -> Unit)? = null) {
-        _snackbarEvent.value = SnackbarEvent(message = msg, actionLabel = actionLabel, onAction = onAction)
+    fun showSnackbar(
+        msg: String,
+        actionLabel: String? = null,
+        onAction: (() -> Unit)? = null,
+        onDismissed: (() -> Unit)? = null
+    ) {
+        _snackbarEvent.value = SnackbarEvent(
+            message = msg,
+            actionLabel = actionLabel,
+            onAction = onAction,
+            onDismissed = onDismissed
+        )
     }
 
     fun clearSnackbar() {
@@ -149,6 +194,20 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun consumeShortcutAction() {
         _incomingShortcutAction.value = null
+    }
+
+    fun onTimerDeepLinkReceived(recipeId: String?, stepIndex: Int?) {
+        _incomingTimerDeepLink.value = TimerDeepLink(recipeId = recipeId, stepIndex = stepIndex)
+    }
+
+    fun consumeTimerDeepLink() {
+        _incomingTimerDeepLink.value = null
+    }
+
+    fun resetToSampleRecipes() {
+        _storageError.value = null
+        persistRecipes(INITIAL_RECIPES)
+        showSnackbar("Ricette di esempio caricate")
     }
 
     fun emitVolumeStepDelta(delta: Int) {
@@ -203,6 +262,12 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
                 if (prevServings != null) _servingsMap.update { it + (recipeId to prevServings) }
                 if (prevChecked != null) _checkedIngs.update { it + (recipeId to prevChecked) }
                 persistPrefs()
+            },
+            onDismissed = {
+                val activeRefs = _recipes.value.mapNotNull { it.photo }.toSet()
+                viewModelScope.launch {
+                    repo.deleteManagedPhotoIfUnused(target.photo, activeRefs)
+                }
             }
         )
     }
@@ -264,10 +329,13 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val savedPath = repo.copyPhotoToInternal(uri)
             if (savedPath != null) {
+                val oldPhoto = _recipes.value.firstOrNull { it.id == recipeId }?.photo
                 val next = _recipes.value.map {
                     if (it.id == recipeId) it.copy(photo = savedPath) else it
                 }
                 persistRecipes(next)
+                val activeRefs = next.mapNotNull { it.photo }.toSet()
+                repo.deleteManagedPhotoIfUnused(oldPhoto, activeRefs)
                 showSnackbar("Foto aggiornata")
             } else {
                 showSnackbar("Impossibile caricare la foto")
@@ -276,10 +344,15 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun removePhoto(recipeId: String) {
+        val oldPhoto = _recipes.value.firstOrNull { it.id == recipeId }?.photo
         val next = _recipes.value.map {
             if (it.id == recipeId) it.copy(photo = null) else it
         }
         persistRecipes(next)
+        val activeRefs = next.mapNotNull { it.photo }.toSet()
+        viewModelScope.launch {
+            repo.deleteManagedPhotoIfUnused(oldPhoto, activeRefs)
+        }
         showSnackbar("Foto rimossa")
     }
 
@@ -398,13 +471,38 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun exportBackupJson(): String = repo.exportBackupJson(_recipes.value)
 
-    fun importBackupJson(raw: String) {
+    fun prepareBackupImport(raw: String) {
         val parsed = repo.parseBackupJson(raw)
         if (parsed != null) {
-            persistRecipes(parsed)
-            showSnackbar("Backup ripristinato (${parsed.size} ricette)")
+            _pendingBackupImport.value = PendingBackupImport(recipes = parsed)
         } else {
-            showSnackbar("File backup non valido")
+            showSnackbar("File non riconosciuto come backup Foglia valido")
         }
+    }
+
+    fun cancelPendingBackupImport() {
+        _pendingBackupImport.value = null
+    }
+
+    fun confirmBackupImport(mode: BackupImportMode) {
+        val pending = _pendingBackupImport.value ?: return
+        _pendingBackupImport.value = null
+        val previousList = _recipes.value
+        val nextList = when (mode) {
+            BackupImportMode.REPLACE -> pending.recipes
+            BackupImportMode.MERGE -> mergeBackupRecipes(previousList, pending.recipes)
+        }
+        _storageError.value = null
+        persistRecipes(nextList)
+        val addedCount = (nextList.size - previousList.size).coerceAtLeast(0)
+        val message = when (mode) {
+            BackupImportMode.REPLACE -> "Backup ripristinato (${nextList.size} ricette)"
+            BackupImportMode.MERGE -> "Backup unito (+$addedCount nuove ricette)"
+        }
+        showSnackbar(
+            msg = message,
+            actionLabel = "Annulla",
+            onAction = { persistRecipes(previousList) }
+        )
     }
 }

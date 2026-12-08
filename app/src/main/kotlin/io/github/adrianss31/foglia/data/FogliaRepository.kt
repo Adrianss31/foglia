@@ -3,6 +3,7 @@ package io.github.adrianss31.foglia.data
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.Log
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -12,7 +13,145 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.util.UUID
+
+data class RecipesLoadResult(
+    val recipes: List<Recipe>,
+    val recoveredFromBackup: Boolean = false,
+    val loadError: String? = null
+)
+
+/**
+ * Pure JVM helper for atomic JSON persistence with `.bak` recovery.
+ * Kept independent of Android [Context] so it can be thoroughly unit-tested.
+ */
+internal object AtomicJsonStorage {
+
+    fun backupFileFor(target: File): File = File(target.parentFile, "${target.name}.bak")
+    fun tempFileFor(target: File): File = File(target.parentFile, "${target.name}.tmp")
+
+    @Throws(IOException::class)
+    fun writeAtomically(target: File, content: String, keepBackup: Boolean = true) {
+        val parent = target.parentFile
+        if (parent != null && !parent.exists()) {
+            parent.mkdirs()
+        }
+
+        val tmp = tempFileFor(target)
+        FileOutputStream(tmp).use { fos ->
+            fos.write(content.toByteArray(Charsets.UTF_8))
+            fos.flush()
+            runCatching { fos.fd.sync() }
+        }
+
+        // Preserve last known good file in .bak before replacing primary
+        if (keepBackup && target.exists() && target.length() > 0L) {
+            val bakTmp = File(target.parentFile, "${target.name}.bak.tmp")
+            val bak = backupFileFor(target)
+            runCatching {
+                target.copyTo(bakTmp, overwrite = true)
+                if (!bakTmp.renameTo(bak)) {
+                    bakTmp.copyTo(bak, overwrite = true)
+                    bakTmp.delete()
+                }
+            }
+        }
+
+        if (!tmp.renameTo(target)) {
+            // Fallback for filesystems where renameTo cannot overwrite an existing target
+            if (target.exists() && !target.delete()) {
+                tmp.delete()
+                throw IOException("Cannot replace target file: ${target.absolutePath}")
+            }
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        }
+    }
+
+    fun <T> readWithBackupFallback(
+        target: File,
+        decode: (String) -> T,
+        onError: (String, Throwable) -> Unit = { _, _ -> }
+    ): Pair<T?, Boolean> {
+        if (target.exists()) {
+            val primaryResult = runCatching { decode(target.readText(Charsets.UTF_8)) }
+            if (primaryResult.isSuccess) {
+                return primaryResult.getOrNull() to false
+            }
+            primaryResult.exceptionOrNull()?.let {
+                onError("Failed to read primary file ${target.name}", it)
+            }
+        }
+
+        val bak = backupFileFor(target)
+        if (bak.exists()) {
+            val backupResult = runCatching { decode(bak.readText(Charsets.UTF_8)) }
+            if (backupResult.isSuccess) {
+                return backupResult.getOrNull() to true
+            }
+            backupResult.exceptionOrNull()?.let {
+                onError("Failed to read backup file ${bak.name}", it)
+            }
+        }
+
+        return null to false
+    }
+
+    fun loadRecipesFromFile(
+        storageFile: File,
+        json: Json,
+        defaultRecipes: List<Recipe> = INITIAL_RECIPES,
+        onError: (String, Throwable) -> Unit = { _, _ -> }
+    ): RecipesLoadResult {
+        val bakFile = backupFileFor(storageFile)
+        if (!storageFile.exists() && !bakFile.exists()) {
+            runCatching {
+                writeAtomically(storageFile, json.encodeToString(defaultRecipes), keepBackup = false)
+            }.onFailure { onError("Failed to initialize recipes file", it) }
+            return RecipesLoadResult(recipes = defaultRecipes)
+        }
+
+        val (decoded, fromBackup) = readWithBackupFallback(
+            target = storageFile,
+            decode = { raw -> json.decodeFromString<List<Recipe>>(raw) },
+            onError = onError
+        )
+
+        if (decoded != null) {
+            if (fromBackup) {
+                // Heal primary file from backup
+                runCatching {
+                    writeAtomically(storageFile, json.encodeToString(decoded), keepBackup = false)
+                }.onFailure { onError("Failed to restore primary recipes file from backup", it) }
+            }
+            return RecipesLoadResult(recipes = decoded, recoveredFromBackup = fromBackup)
+        }
+
+        // Never silently overwrite or replace with sample recipes when user storage existed
+        return RecipesLoadResult(
+            recipes = emptyList(),
+            recoveredFromBackup = false,
+            loadError = "Il file della libreria ricette risulta danneggiato. Ripristina un backup JSON oppure ricarica le ricette di esempio."
+        )
+    }
+
+    fun parseValidatedBackupJson(raw: String, json: Json): List<Recipe>? {
+        return runCatching {
+            val backup = json.decodeFromString<FogliaBackup>(raw)
+            if (!backup.app.equals(FogliaBackup.APP_NAME, ignoreCase = true)) {
+                return null
+            }
+            if (backup.version !in 1..FogliaBackup.CURRENT_VERSION) {
+                return null
+            }
+            backup.recipes
+        }.getOrNull()
+    }
+}
 
 class FogliaRepository(private val context: Context) {
 
@@ -37,67 +176,77 @@ class FogliaRepository(private val context: Context) {
     private val photosDir: File
         get() = File(context.filesDir, "photos").apply { mkdirs() }
 
-    suspend fun loadRecipes(): List<Recipe> = withContext(Dispatchers.IO) {
-        if (!storageFile.exists()) {
-            saveRecipes(INITIAL_RECIPES)
-            return@withContext INITIAL_RECIPES
-        }
-        runCatching {
-            json.decodeFromString<List<Recipe>>(storageFile.readText())
-        }.getOrElse {
-            INITIAL_RECIPES
-        }
+    private fun logError(message: String, throwable: Throwable) {
+        Log.e(TAG, message, throwable)
+    }
+
+    suspend fun loadRecipes(): RecipesLoadResult = withContext(Dispatchers.IO) {
+        AtomicJsonStorage.loadRecipesFromFile(
+            storageFile = storageFile,
+            json = json,
+            defaultRecipes = INITIAL_RECIPES,
+            onError = ::logError
+        )
     }
 
     suspend fun saveRecipes(recipes: List<Recipe>) = withContext(Dispatchers.IO) {
         runCatching {
-            storageFile.writeText(json.encodeToString(recipes))
-        }
+            AtomicJsonStorage.writeAtomically(storageFile, json.encodeToString(recipes), keepBackup = true)
+        }.onFailure { logError("Failed to save recipes", it) }
     }
 
     suspend fun loadPrefs(): FogliaUserPrefs = withContext(Dispatchers.IO) {
-        if (!prefsFile.exists()) return@withContext FogliaUserPrefs()
-        runCatching {
-            json.decodeFromString<FogliaUserPrefs>(prefsFile.readText())
-        }.getOrElse {
-            FogliaUserPrefs()
+        if (!prefsFile.exists() && !AtomicJsonStorage.backupFileFor(prefsFile).exists()) {
+            return@withContext FogliaUserPrefs()
         }
+        val (decoded, _) = AtomicJsonStorage.readWithBackupFallback(
+            target = prefsFile,
+            decode = { json.decodeFromString<FogliaUserPrefs>(it) },
+            onError = ::logError
+        )
+        decoded ?: FogliaUserPrefs()
     }
 
     suspend fun savePrefs(prefs: FogliaUserPrefs) = withContext(Dispatchers.IO) {
         runCatching {
-            prefsFile.writeText(json.encodeToString(prefs))
-        }
+            AtomicJsonStorage.writeAtomically(prefsFile, json.encodeToString(prefs), keepBackup = true)
+        }.onFailure { logError("Failed to save prefs", it) }
     }
 
     suspend fun loadShoppingList(): List<ShoppingItem> = withContext(Dispatchers.IO) {
-        if (!shoppingFile.exists()) return@withContext emptyList()
-        runCatching {
-            json.decodeFromString<List<ShoppingItem>>(shoppingFile.readText())
-        }.getOrElse {
-            emptyList()
+        if (!shoppingFile.exists() && !AtomicJsonStorage.backupFileFor(shoppingFile).exists()) {
+            return@withContext emptyList()
         }
+        val (decoded, _) = AtomicJsonStorage.readWithBackupFallback(
+            target = shoppingFile,
+            decode = { json.decodeFromString<List<ShoppingItem>>(it) },
+            onError = ::logError
+        )
+        decoded ?: emptyList()
     }
 
     suspend fun saveShoppingList(items: List<ShoppingItem>) = withContext(Dispatchers.IO) {
         runCatching {
-            shoppingFile.writeText(json.encodeToString(items))
-        }
+            AtomicJsonStorage.writeAtomically(shoppingFile, json.encodeToString(items), keepBackup = true)
+        }.onFailure { logError("Failed to save shopping list", it) }
     }
 
     fun loadTimersSync(): List<ActiveTimer> {
-        if (!timersFile.exists()) return emptyList()
-        return runCatching {
-            json.decodeFromString<List<ActiveTimer>>(timersFile.readText())
-        }.getOrElse {
-            emptyList()
+        if (!timersFile.exists() && !AtomicJsonStorage.backupFileFor(timersFile).exists()) {
+            return emptyList()
         }
+        val (decoded, _) = AtomicJsonStorage.readWithBackupFallback(
+            target = timersFile,
+            decode = { json.decodeFromString<List<ActiveTimer>>(it) },
+            onError = ::logError
+        )
+        return decoded ?: emptyList()
     }
 
     fun saveTimersSync(timers: List<ActiveTimer>) {
         runCatching {
-            timersFile.writeText(json.encodeToString(timers))
-        }
+            AtomicJsonStorage.writeAtomically(timersFile, json.encodeToString(timers), keepBackup = true)
+        }.onFailure { logError("Failed to save timers", it) }
     }
 
     suspend fun copyPhotoToInternal(uri: Uri): String? = withContext(Dispatchers.IO) {
@@ -107,7 +256,38 @@ class FogliaRepository(private val context: Context) {
                 dest.outputStream().use { output -> input.copyTo(output) }
             }
             dest.absolutePath
-        }.getOrNull()
+        }.onFailure { logError("Failed to copy photo to internal storage", it) }.getOrNull()
+    }
+
+    suspend fun deleteManagedPhotoIfUnused(photoRef: String?, activePhotoRefs: Set<String>) =
+        withContext(Dispatchers.IO) {
+            if (photoRef.isNullOrBlank() || photoRef.startsWith("drawable:")) return@withContext
+            if (photoRef in activePhotoRefs) return@withContext
+            runCatching {
+                val managedDir = photosDir.canonicalFile
+                val target = File(photoRef).canonicalFile
+                if (target.parentFile == managedDir && target.exists()) {
+                    target.delete()
+                    evictPhotoFromCache(photoRef)
+                }
+            }.onFailure { logError("Failed to delete unused photo $photoRef", it) }
+        }
+
+    suspend fun cleanupOrphanPhotos(referencedPhotos: Set<String>) = withContext(Dispatchers.IO) {
+        runCatching {
+            val managedDir = photosDir.canonicalFile
+            val referencedCanonical = referencedPhotos
+                .filter { !it.startsWith("drawable:") && it.isNotBlank() }
+                .mapNotNull { runCatching { File(it).canonicalPath }.getOrNull() }
+                .toSet()
+
+            managedDir.listFiles()?.forEach { file ->
+                if (file.isFile && file.canonicalPath !in referencedCanonical) {
+                    file.delete()
+                    evictPhotoFromCache(file.absolutePath)
+                }
+            }
+        }.onFailure { logError("Failed to clean up orphan photos", it) }
     }
 
     fun exportBackupJson(recipes: List<Recipe>): String {
@@ -115,15 +295,17 @@ class FogliaRepository(private val context: Context) {
     }
 
     fun parseBackupJson(raw: String): List<Recipe>? {
-        return runCatching {
-            json.decodeFromString<FogliaBackup>(raw).recipes
-        }.recoverCatching {
-            json.decodeFromString<List<Recipe>>(raw)
-        }.getOrNull()
+        return AtomicJsonStorage.parseValidatedBackupJson(raw, json)
     }
 
     companion object {
+        private const val TAG = "FogliaRepository"
         private val bitmapCache = LruCache<String, ImageBitmap>(24)
+
+        fun evictPhotoFromCache(photoRef: String) {
+            val keysToRemove = bitmapCache.snapshot().keys.filter { it.startsWith("$photoRef@") }
+            keysToRemove.forEach { bitmapCache.remove(it) }
+        }
 
         suspend fun loadPhotoBitmap(context: Context, photoRef: String, reqSizePx: Int = 900): ImageBitmap? {
             val key = "$photoRef@$reqSizePx"

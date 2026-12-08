@@ -75,6 +75,7 @@ import androidx.compose.ui.window.DialogProperties
 import io.github.adrianss31.foglia.data.Recipe
 import io.github.adrianss31.foglia.data.formatDurationShort
 import io.github.adrianss31.foglia.data.formatIngredientQuantity
+import io.github.adrianss31.foglia.data.scaleStepText
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -555,7 +556,7 @@ fun RecipeDetailScreen(
                                 verticalAlignment = Alignment.Top
                             ) {
                                 Text(
-                                    st.text,
+                                    scaleStepText(st.text, factor, recipe.ingredients),
                                     style = MaterialTheme.typography.bodyLarge,
                                     modifier = Modifier.weight(1f)
                                 )

@@ -85,6 +85,7 @@ import io.github.adrianss31.foglia.data.RecipeStep
 import io.github.adrianss31.foglia.data.formatClock
 import io.github.adrianss31.foglia.data.formatDurationShort
 import io.github.adrianss31.foglia.data.formatIngredientQuantity
+import io.github.adrianss31.foglia.data.scaleStepText
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -96,6 +97,7 @@ fun CookModeScreen(
     recipe: Recipe,
     isDark: Boolean,
     initialStep: Int,
+    stepJumpNonce: Int = 0,
     currentServings: Int,
     checkedIndices: Set<Int>,
     timersFlow: StateFlow<List<ActiveTimer>>,
@@ -126,6 +128,14 @@ fun CookModeScreen(
 
     val pagerState = rememberPagerState(initialPage = initialStep.coerceIn(0, (recipe.steps.size - 1).coerceAtLeast(0))) {
         recipe.steps.size.coerceAtLeast(1)
+    }
+
+    // Jump to requested step when deep-linked from a notification while already in Cook Mode
+    LaunchedEffect(recipe.id, initialStep, stepJumpNonce) {
+        val target = initialStep.coerceIn(0, (recipe.steps.size - 1).coerceAtLeast(0))
+        if (stepJumpNonce > 0 && pagerState.currentPage != target) {
+            pagerState.animateScrollToPage(target)
+        }
     }
 
     // Real Android Hardware Wakelock (FLAG_KEEP_SCREEN_ON)
@@ -198,9 +208,10 @@ fun CookModeScreen(
             if (qty.isNotBlank()) "$qty di ${ing.name}" else ing.name
         }.joinToString(", ")
 
+        val scaledText = scaleStepText(step.text, factor, recipe.ingredients)
         val speech = buildString {
             append("Passo ${page + 1}. ")
-            append(step.text)
+            append(scaledText)
             if (ingSpeech.isNotBlank()) {
                 append(". Ingredienti per questo passo: ")
                 append(ingSpeech)
@@ -490,6 +501,7 @@ fun CookModeScreen(
                             recipe = recipe,
                             step = step,
                             pageIdx = pageIdx,
+                            factor = factor,
                             isDark = isDark,
                             onEditStepNote = { onEditStepNote(pageIdx) }
                         )
@@ -524,6 +536,7 @@ fun CookModeScreen(
                         recipe = recipe,
                         step = step,
                         pageIdx = pageIdx,
+                        factor = factor,
                         isDark = isDark,
                         onEditStepNote = { onEditStepNote(pageIdx) }
                     )
@@ -646,6 +659,7 @@ private fun CookStepHeaderAndText(
     recipe: Recipe,
     step: RecipeStep,
     pageIdx: Int,
+    factor: Double,
     isDark: Boolean,
     onEditStepNote: () -> Unit
 ) {
@@ -672,7 +686,7 @@ private fun CookStepHeaderAndText(
     Spacer(Modifier.height(14.dp))
 
     Text(
-        step.text,
+        scaleStepText(step.text, factor, recipe.ingredients),
         style = MaterialTheme.typography.headlineSmall
     )
 

@@ -31,6 +31,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Book
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -38,12 +40,14 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -59,6 +63,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import io.github.adrianss31.foglia.data.BackupImportMode
 import io.github.adrianss31.foglia.data.formatShoppingListText
 
 private enum class AppScreen(val depth: Int) {
@@ -91,6 +96,10 @@ fun FogliaApp(
     val sortOrder by viewModel.librarySortOrder.collectAsState()
     val sharedText by viewModel.incomingSharedText.collectAsState()
     val shortcutAction by viewModel.incomingShortcutAction.collectAsState()
+    val timerDeepLink by viewModel.incomingTimerDeepLink.collectAsState()
+    val pendingBackupImport by viewModel.pendingBackupImport.collectAsState()
+    val storageError by viewModel.storageError.collectAsState()
+    val recipesLoaded by viewModel.recipesLoaded.collectAsState()
     val snackbarEvent by viewModel.snackbarEvent.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -99,6 +108,7 @@ fun FogliaApp(
     var activeTab by remember { mutableStateOf("library") }
     var currentRecipeId by remember { mutableStateOf<String?>(null) }
     var cookInitialStep by remember { mutableIntStateOf(0) }
+    var cookStepJumpNonce by remember { mutableIntStateOf(0) }
 
     var showImportSheet by remember { mutableStateOf(false) }
     var importInitialText by remember { mutableStateOf("") }
@@ -180,6 +190,22 @@ fun FogliaApp(
         }
     }
 
+    LaunchedEffect(timerDeepLink, recipesLoaded) {
+        val link = timerDeepLink ?: return@LaunchedEffect
+        if (!recipesLoaded) return@LaunchedEffect
+        val targetRecipe = link.recipeId?.let { id -> recipes.firstOrNull { it.id == id } }
+        if (targetRecipe != null) {
+            currentRecipeId = targetRecipe.id
+            cookInitialStep = (link.stepIndex ?: 0).coerceIn(0, (targetRecipe.steps.size - 1).coerceAtLeast(0))
+            cookStepJumpNonce++
+            currentScreen = AppScreen.COOK
+        } else {
+            activeTab = "timers"
+            currentScreen = AppScreen.TIMERS
+        }
+        viewModel.consumeTimerDeepLink()
+    }
+
     LaunchedEffect(snackbarEvent?.id) {
         val ev = snackbarEvent ?: return@LaunchedEffect
         val result = snackbarHostState.showSnackbar(
@@ -188,8 +214,9 @@ fun FogliaApp(
             withDismissAction = ev.actionLabel != null,
             duration = if (ev.actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short
         )
-        if (result == SnackbarResult.ActionPerformed) {
-            ev.onAction?.invoke()
+        when (result) {
+            SnackbarResult.ActionPerformed -> ev.onAction?.invoke()
+            SnackbarResult.Dismissed -> ev.onDismissed?.invoke()
         }
         viewModel.clearSnackbar()
     }
@@ -230,7 +257,7 @@ fun FogliaApp(
         if (uri != null) {
             runCatching {
                 val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                if (!raw.isNullOrBlank()) viewModel.importBackupJson(raw)
+                if (!raw.isNullOrBlank()) viewModel.prepareBackupImport(raw)
             }.onFailure {
                 viewModel.showSnackbar("Impossibile leggere il file")
             }
@@ -412,12 +439,14 @@ fun FogliaApp(
                         isDark = isDark,
                         gridMode = gridMode,
                         sortOrder = sortOrder,
+                        storageError = storageError,
                         contentPadding = innerPadding,
                         onToggleTheme = { viewModel.toggleDarkTheme(isDark) },
                         onToggleGridMode = { viewModel.toggleLibraryGridMode() },
                         onChangeSortOrder = viewModel::setLibrarySortOrder,
                         onExportBackup = { exportLauncher.launch("foglia-ricette-backup.json") },
                         onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
+                        onResetToSampleRecipes = viewModel::resetToSampleRecipes,
                         onOpenImportAi = {
                             importInitialText = ""
                             showImportSheet = true
@@ -514,6 +543,7 @@ fun FogliaApp(
                             recipe = activeRecipe,
                             isDark = isDark,
                             initialStep = cookInitialStep,
+                            stepJumpNonce = cookStepJumpNonce,
                             currentServings = servingsMap[activeRecipe.id] ?: activeRecipe.baseServings,
                             checkedIndices = checkedMap[activeRecipe.id] ?: emptySet(),
                             timersFlow = viewModel.timers,
@@ -665,6 +695,41 @@ fun FogliaApp(
                 showTonightSheet = false
                 currentRecipeId = id
                 currentScreen = AppScreen.DETAIL
+            }
+        )
+    }
+
+    val backupToConfirm = pendingBackupImport
+    if (backupToConfirm != null) {
+        val existingIds = remember(recipes) { recipes.mapTo(HashSet()) { it.id } }
+        val newRecipesCount = remember(backupToConfirm, existingIds) {
+            backupToConfirm.recipes.count { it.id !in existingIds }
+        }
+        AlertDialog(
+            onDismissRequest = { viewModel.cancelPendingBackupImport() },
+            title = { Text("Ripristinare il backup?") },
+            text = {
+                Text(
+                    "Il file contiene ${backupToConfirm.recipes.size} ricette. " +
+                        "Nella tua libreria attuale ce ne sono ${recipes.size}.\n\n" +
+                        "• Unisci aggiunge solo le $newRecipesCount ricette non ancora presenti.\n" +
+                        "• Sostituisci rimpiazza l'intera libreria attuale."
+                )
+            },
+            confirmButton = {
+                Button(onClick = { viewModel.confirmBackupImport(BackupImportMode.MERGE) }) {
+                    Text("Unisci")
+                }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { viewModel.cancelPendingBackupImport() }) {
+                        Text("Annulla")
+                    }
+                    OutlinedButton(onClick = { viewModel.confirmBackupImport(BackupImportMode.REPLACE) }) {
+                        Text("Sostituisci")
+                    }
+                }
             }
         )
     }

@@ -71,9 +71,25 @@ data class Recipe(
 @Serializable
 data class FogliaBackup(
     val app: String = "Foglia",
-    val version: Int = 3,
+    val version: Int = CURRENT_VERSION,
     val recipes: List<Recipe>
-)
+) {
+    companion object {
+        const val APP_NAME = "Foglia"
+        const val CURRENT_VERSION = 3
+    }
+}
+
+enum class BackupImportMode {
+    REPLACE,
+    MERGE
+}
+
+fun mergeBackupRecipes(existing: List<Recipe>, incoming: List<Recipe>): List<Recipe> {
+    val existingIds = existing.mapTo(HashSet()) { it.id }
+    val newOnly = incoming.filter { it.id !in existingIds }
+    return existing + newOnly
+}
 
 @Immutable
 @Serializable
@@ -297,6 +313,148 @@ fun parseIngredientLine(rawLine: String): Ingredient {
         }
     } else {
         Ingredient(amount = null, unit = "", name = clean)
+    }
+}
+
+private val STEP_UNIT_QUANTITY_REGEX = Regex(
+    """(?<![\p{L}\d/.,])($NUM_TOKEN)(?:\s*[-–—]\s*($NUM_TOKEN))?(\s*)(?:(di\s+))?($UNIT_LIST)(?![\p{L}\d°])""",
+    RegexOption.IGNORE_CASE
+)
+
+private val STEP_BARE_NUM_WORD_REGEX = Regex(
+    """(?<![\p{L}\d/.,])($NUM_TOKEN)(\s+)([\p{L}]{3,})(?![\p{L}\d])""",
+    RegexOption.IGNORE_CASE
+)
+
+private val NON_SCALABLE_WORDS = setOf(
+    "min", "minuto", "minuti", "sec", "secondo", "secondi",
+    "ora", "ore", "giorno", "giorni", "notte", "notti", "settimana", "settimane",
+    "grado", "gradi", "volta", "volte", "parte", "parti", "lato", "lati",
+    "passo", "passi", "padella", "padelle", "pentola", "pentole", "teglia", "teglie",
+    "ciotola", "ciotole", "strato", "strati", "metà", "terzo", "quarto"
+)
+
+fun scaleStepText(
+    text: String,
+    factor: Double,
+    ingredients: List<Ingredient> = emptyList()
+): String {
+    if (text.isBlank() || abs(factor - 1.0) < 0.001) return text
+
+    // Step 1: scale explicit "<num>[-<num>] <known culinary unit>" occurrences
+    val afterUnits = STEP_UNIT_QUANTITY_REGEX.replace(text) { m ->
+        val rawMin = m.groupValues[1]
+        val rawMax = m.groupValues[2]
+        val spacing = m.groupValues[3]
+        val diPrefix = m.groupValues[4]
+        val unit = m.groupValues[5]
+
+        val minVal = parseFractionToken(rawMin) ?: return@replace m.value
+        val scaledMin = formatScaledAmount(minVal, factor)
+        if (scaledMin.isEmpty()) return@replace m.value
+
+        val scaledPart = if (rawMax.isNotBlank()) {
+            val maxVal = parseFractionToken(rawMax) ?: return@replace m.value
+            val scaledMax = formatScaledAmount(maxVal, factor)
+            if (scaledMax.isEmpty()) return@replace m.value
+            "$scaledMin–$scaledMax"
+        } else {
+            scaledMin
+        }
+        "$scaledPart$spacing$diPrefix$unit"
+    }
+
+    if (ingredients.isEmpty()) return afterUnits
+
+    // Build set of significant ingredient words (length >= 3) for safe bare-quantity scaling (e.g. "½ limone", "2 uova")
+    val ingredientWords = ingredients.flatMap { ing ->
+        ing.name.lowercase().split(Regex("""[^\p{L}]+"""))
+    }.filter { it.length >= 3 && it !in NON_SCALABLE_WORDS }.toSet()
+
+    if (ingredientWords.isEmpty()) return afterUnits
+
+    // Step 2: scale "<num> <ingredientWord>" ONLY when the word matches a known ingredient of this recipe
+    val unitSet = UNIT_LIST.split("|").map { it.lowercase() }.toSet()
+    return STEP_BARE_NUM_WORD_REGEX.replace(afterUnits) { m ->
+        val rawNum = m.groupValues[1]
+        val spacing = m.groupValues[2]
+        val word = m.groupValues[3]
+        val lowerWord = word.lowercase()
+        if (lowerWord in unitSet || lowerWord in NON_SCALABLE_WORDS || lowerWord !in ingredientWords) {
+            return@replace m.value
+        }
+        val numVal = parseFractionToken(rawNum) ?: return@replace m.value
+        val scaled = formatScaledAmount(numVal, factor)
+        if (scaled.isEmpty()) m.value else "$scaled$spacing$word"
+    }
+}
+
+private fun normalizeStepForMatching(text: String): String {
+    return text
+        .replace(Regex("""^\d+[.)]\s*"""), "")
+        .replace(BRACKET_TIMER_REGEX, "")
+        .replace("**", "")
+        .lowercase()
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+}
+
+private fun stepWordTokens(normalized: String): Set<String> {
+    return normalized.split(Regex("""[^\p{L}\d]+""")).filter { it.length > 2 }.toSet()
+}
+
+fun rebuildStepsPreservingNotes(
+    oldSteps: List<RecipeStep>,
+    newRawLines: List<String>,
+    parsedIngredients: List<Ingredient>
+): List<RecipeStep> {
+    val parsedWithoutNotes = newRawLines.map { parseStepLine(it, parsedIngredients, existingNote = "") }
+    if (oldSteps.isEmpty()) return parsedWithoutNotes
+
+    val oldNormalized = oldSteps.map { normalizeStepForMatching(it.text) }
+    val newNormalized = parsedWithoutNotes.map { normalizeStepForMatching(it.text) }
+
+    val usedOldIndices = mutableSetOf<Int>()
+    val matchedNotes = arrayOfNulls<String>(parsedWithoutNotes.size)
+
+    // Pass 1: exact normalized text match (handles reordering and deletions accurately)
+    for (newIdx in newNormalized.indices) {
+        val target = newNormalized[newIdx]
+        val oldIdx = oldNormalized.indices.firstOrNull { it !in usedOldIndices && oldNormalized[it] == target }
+        if (oldIdx != null) {
+            usedOldIndices += oldIdx
+            matchedNotes[newIdx] = oldSteps[oldIdx].note
+        }
+    }
+
+    // Pass 2: high token-similarity match for mildly edited steps that still carry a note
+    for (newIdx in newNormalized.indices) {
+        if (matchedNotes[newIdx] != null) continue
+        val newTokens = stepWordTokens(newNormalized[newIdx])
+        if (newTokens.isEmpty()) continue
+        var bestIdx = -1
+        var bestScore = 0.0
+        for (oldIdx in oldSteps.indices) {
+            if (oldIdx in usedOldIndices || oldSteps[oldIdx].note.isBlank()) continue
+            val oldTokens = stepWordTokens(oldNormalized[oldIdx])
+            if (oldTokens.isEmpty()) continue
+            val inter = newTokens.intersect(oldTokens).size.toDouble()
+            val union = newTokens.union(oldTokens).size.toDouble()
+            val score = if (union > 0) inter / union else 0.0
+            if (score >= 0.5 && score > bestScore) {
+                bestScore = score
+                bestIdx = oldIdx
+            }
+        }
+        if (bestIdx >= 0) {
+            usedOldIndices += bestIdx
+            matchedNotes[newIdx] = oldSteps[bestIdx].note
+        }
+    }
+
+    return parsedWithoutNotes.mapIndexed { idx, step ->
+        val note = matchedNotes[idx].orEmpty()
+        if (note.isNotEmpty()) step.copy(note = note) else step
     }
 }
 

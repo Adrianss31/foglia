@@ -86,6 +86,7 @@ import io.github.adrianss31.foglia.data.formatIngredientQuantity
 import io.github.adrianss31.foglia.data.parseIngredientLine
 import io.github.adrianss31.foglia.data.parseLLMRecipeDetailed
 import io.github.adrianss31.foglia.data.parseStepLine
+import io.github.adrianss31.foglia.data.rebuildStepsPreservingNotes
 import io.github.adrianss31.foglia.data.suggestRecipesForTonight
 import io.github.adrianss31.foglia.data.toFogliaMarkdown
 
@@ -690,6 +691,32 @@ fun QuickEditSheet(
                 shape = RoundedCornerShape(12.dp)
             )
 
+            val previewParsedIngs = remember(ingText, recipe.ingredients) {
+                ingText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                    .map { parseIngredientLine(it) }
+                    .ifEmpty { recipe.ingredients }
+            }
+            val previewStepLines = remember(stepsText) {
+                stepsText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+            }
+            val previewParsedSteps = remember(previewStepLines, previewParsedIngs, recipe.steps) {
+                if (previewStepLines.isEmpty()) recipe.steps
+                else rebuildStepsPreservingNotes(recipe.steps, previewStepLines, previewParsedIngs)
+            }
+            val originalLinkedCount = remember(recipe.steps) {
+                recipe.steps.sumOf { it.ingIndices.size }
+            }
+            val updatedLinkedCount = remember(previewParsedSteps) {
+                previewParsedSteps.sumOf { it.ingIndices.size }
+            }
+            if (originalLinkedCount > 0 && updatedLinkedCount < originalLinkedCount) {
+                Text(
+                    "Attenzione: rinominando o rimuovendo ingredienti alcuni collegamenti automatici con i passaggi non corrispondono più ($updatedLinkedCount/$originalLinkedCount).",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.tertiary
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -711,14 +738,8 @@ fun QuickEditSheet(
                             .map { it.trim().lowercase() }
                             .filter { it.isNotEmpty() }
                             .distinct()
-                        val parsedIngs = ingText.lines().map { it.trim() }.filter { it.isNotEmpty() }
-                            .map { parseIngredientLine(it) }
-                            .ifEmpty { recipe.ingredients }
-                        val parsedSteps = stepsText.lines().map { it.trim() }.filter { it.isNotEmpty() }
-                            .mapIndexed { idx, line ->
-                                parseStepLine(line, parsedIngs, recipe.steps.getOrNull(idx)?.note.orEmpty())
-                            }
-                            .ifEmpty { recipe.steps }
+                        val parsedIngs = previewParsedIngs
+                        val parsedSteps = previewParsedSteps
                         onSave(
                             recipe.copy(
                                 title = cleanTitle,

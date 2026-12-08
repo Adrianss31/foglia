@@ -68,6 +68,15 @@ class MainActivity : ComponentActivity() {
             ACTION_IMPORT_AI -> viewModel.onShortcutActionReceived("import_ai")
             ACTION_SHOPPING -> viewModel.onShortcutActionReceived("shopping")
             ACTION_TONIGHT -> viewModel.onShortcutActionReceived("tonight")
+            ACTION_OPEN_TIMER -> {
+                val recipeId = intent.getStringExtra(EXTRA_RECIPE_ID)
+                val stepIndex = if (intent.hasExtra(EXTRA_STEP_INDEX)) {
+                    intent.getIntExtra(EXTRA_STEP_INDEX, 0)
+                } else {
+                    null
+                }
+                viewModel.onTimerDeepLinkReceived(recipeId, stepIndex)
+            }
         }
     }
 
@@ -75,5 +84,8 @@ class MainActivity : ComponentActivity() {
         const val ACTION_IMPORT_AI = "io.github.adrianss31.foglia.ACTION_IMPORT_AI"
         const val ACTION_SHOPPING = "io.github.adrianss31.foglia.ACTION_SHOPPING"
         const val ACTION_TONIGHT = "io.github.adrianss31.foglia.ACTION_TONIGHT"
+        const val ACTION_OPEN_TIMER = "io.github.adrianss31.foglia.ACTION_OPEN_TIMER"
+        const val EXTRA_RECIPE_ID = "recipe_id"
+        const val EXTRA_STEP_INDEX = "step_index"
     }
 }
