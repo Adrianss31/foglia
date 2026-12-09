@@ -56,6 +56,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
@@ -94,6 +95,7 @@ fun FogliaApp(
     val shoppingItems by viewModel.shoppingItems.collectAsState()
     val gridMode by viewModel.libraryGridMode.collectAsState()
     val sortOrder by viewModel.librarySortOrder.collectAsState()
+    val repeatTimerAlert by viewModel.repeatExpiredTimerAlert.collectAsState()
     val sharedText by viewModel.incomingSharedText.collectAsState()
     val shortcutAction by viewModel.incomingShortcutAction.collectAsState()
     val timerDeepLink by viewModel.incomingTimerDeepLink.collectAsState()
@@ -104,21 +106,21 @@ fun FogliaApp(
 
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var currentScreen by remember { mutableStateOf(AppScreen.LIBRARY) }
-    var activeTab by remember { mutableStateOf("library") }
-    var currentRecipeId by remember { mutableStateOf<String?>(null) }
-    var cookInitialStep by remember { mutableIntStateOf(0) }
+    var currentScreen by rememberSaveable { mutableStateOf(AppScreen.LIBRARY) }
+    var activeTab by rememberSaveable { mutableStateOf("library") }
+    var currentRecipeId by rememberSaveable { mutableStateOf<String?>(null) }
+    var cookInitialStep by rememberSaveable { mutableIntStateOf(0) }
     var cookStepJumpNonce by remember { mutableIntStateOf(0) }
 
-    var showImportSheet by remember { mutableStateOf(false) }
-    var importInitialText by remember { mutableStateOf("") }
+    var showImportSheet by rememberSaveable { mutableStateOf(false) }
+    var importInitialText by rememberSaveable { mutableStateOf("") }
     var noteTarget by remember { mutableStateOf<NoteTarget?>(null) }
-    var showEditSheet by remember { mutableStateOf(false) }
-    var showCookIngsSheet by remember { mutableStateOf(false) }
-    var showShareSheet by remember { mutableStateOf(false) }
-    var showAiRefineSheet by remember { mutableStateOf(false) }
-    var showAddToShoppingSheet by remember { mutableStateOf(false) }
-    var showTonightSheet by remember { mutableStateOf(false) }
+    var showEditSheet by rememberSaveable { mutableStateOf(false) }
+    var showCookIngsSheet by rememberSaveable { mutableStateOf(false) }
+    var showShareSheet by rememberSaveable { mutableStateOf(false) }
+    var showAiRefineSheet by rememberSaveable { mutableStateOf(false) }
+    var showAddToShoppingSheet by rememberSaveable { mutableStateOf(false) }
+    var showTonightSheet by rememberSaveable { mutableStateOf(false) }
 
     // Keep MainActivity volume-key hook synced with Cook Mode state
     DisposableEffect(currentScreen) {
@@ -224,8 +226,8 @@ fun FogliaApp(
     val activeRecipe = recipes.firstOrNull { it.id == currentRecipeId }
 
     // If the active recipe was deleted or library became empty while on Detail/Cook, return safely to Library
-    LaunchedEffect(recipes, currentRecipeId, currentScreen) {
-        if ((currentScreen == AppScreen.DETAIL || currentScreen == AppScreen.COOK) && activeRecipe == null) {
+    LaunchedEffect(recipes, currentRecipeId, currentScreen, recipesLoaded) {
+        if (recipesLoaded && (currentScreen == AppScreen.DETAIL || currentScreen == AppScreen.COOK) && activeRecipe == null) {
             currentScreen = AppScreen.LIBRARY
             showEditSheet = false
             showCookIngsSheet = false
@@ -439,9 +441,11 @@ fun FogliaApp(
                         isDark = isDark,
                         gridMode = gridMode,
                         sortOrder = sortOrder,
+                        repeatTimerAlert = repeatTimerAlert,
                         storageError = storageError,
                         contentPadding = innerPadding,
                         onToggleTheme = { viewModel.toggleDarkTheme(isDark) },
+                        onToggleRepeatTimerAlert = viewModel::toggleRepeatExpiredTimerAlert,
                         onToggleGridMode = { viewModel.toggleLibraryGridMode() },
                         onChangeSortOrder = viewModel::setLibrarySortOrder,
                         onExportBackup = { exportLauncher.launch("foglia-ricette-backup.json") },

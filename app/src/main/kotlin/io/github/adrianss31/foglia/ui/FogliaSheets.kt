@@ -230,6 +230,13 @@ fun ImportAiSheet(
                                     "${parsed.ingredients.size} ingredienti · ${parsed.steps.size} passi · $timersCount timer · ${parsed.baseServings} porz. · ${parsed.timeMin} min",
                                     style = MaterialTheme.typography.labelMedium
                                 )
+                                if (parsedResult.ignoredSubheaders.isNotEmpty()) {
+                                    Text(
+                                        "Sezioni escluse dagli ingredienti (${parsedResult.ignoredSubheaders.size}): ${parsedResult.ignoredSubheaders.take(3).joinToString(", ")}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                    )
+                                }
                                 if (parsedResult.unrecognizedIngredients.isNotEmpty()) {
                                     Text(
                                         "Senza quantità (${parsedResult.unrecognizedIngredients.size}): ${parsedResult.unrecognizedIngredients.take(2).joinToString(", ")}",

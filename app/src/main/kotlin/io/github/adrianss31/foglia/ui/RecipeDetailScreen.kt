@@ -75,6 +75,7 @@ import androidx.compose.ui.window.DialogProperties
 import io.github.adrianss31.foglia.data.Recipe
 import io.github.adrianss31.foglia.data.formatDurationShort
 import io.github.adrianss31.foglia.data.formatIngredientQuantity
+import io.github.adrianss31.foglia.data.formatStepTimerLabel
 import io.github.adrianss31.foglia.data.scaleStepText
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -590,12 +591,17 @@ fun RecipeDetailScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    stepTimers.forEach { sec ->
+                                    stepTimers.forEachIndexed { tIdx, sec ->
                                         Surface(
                                             onClick = {
                                                 onStartTimer(
                                                     sec,
-                                                    "Passo ${idx + 1} · ${recipe.title.substringBefore(" ")}",
+                                                    formatStepTimerLabel(
+                                                        recipeTitle = recipe.title,
+                                                        stepIndex = idx,
+                                                        timerSubIndex = tIdx,
+                                                        totalStepTimers = stepTimers.size
+                                                    ),
                                                     idx
                                                 )
                                             },

@@ -189,25 +189,29 @@ class FogliaRepository(private val context: Context) {
         )
     }
 
-    suspend fun saveRecipes(recipes: List<Recipe>) = withContext(Dispatchers.IO) {
+    suspend fun saveRecipes(recipes: List<Recipe>): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             AtomicJsonStorage.writeAtomically(storageFile, json.encodeToString(recipes), keepBackup = true)
         }.onFailure { logError("Failed to save recipes", it) }
     }
 
-    suspend fun loadPrefs(): FogliaUserPrefs = withContext(Dispatchers.IO) {
+    fun loadPrefsSync(): FogliaUserPrefs {
         if (!prefsFile.exists() && !AtomicJsonStorage.backupFileFor(prefsFile).exists()) {
-            return@withContext FogliaUserPrefs()
+            return FogliaUserPrefs()
         }
         val (decoded, _) = AtomicJsonStorage.readWithBackupFallback(
             target = prefsFile,
             decode = { json.decodeFromString<FogliaUserPrefs>(it) },
             onError = ::logError
         )
-        decoded ?: FogliaUserPrefs()
+        return decoded ?: FogliaUserPrefs()
     }
 
-    suspend fun savePrefs(prefs: FogliaUserPrefs) = withContext(Dispatchers.IO) {
+    suspend fun loadPrefs(): FogliaUserPrefs = withContext(Dispatchers.IO) {
+        loadPrefsSync()
+    }
+
+    suspend fun savePrefs(prefs: FogliaUserPrefs): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             AtomicJsonStorage.writeAtomically(prefsFile, json.encodeToString(prefs), keepBackup = true)
         }.onFailure { logError("Failed to save prefs", it) }
@@ -225,7 +229,7 @@ class FogliaRepository(private val context: Context) {
         decoded ?: emptyList()
     }
 
-    suspend fun saveShoppingList(items: List<ShoppingItem>) = withContext(Dispatchers.IO) {
+    suspend fun saveShoppingList(items: List<ShoppingItem>): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             AtomicJsonStorage.writeAtomically(shoppingFile, json.encodeToString(items), keepBackup = true)
         }.onFailure { logError("Failed to save shopping list", it) }
@@ -243,8 +247,8 @@ class FogliaRepository(private val context: Context) {
         return decoded ?: emptyList()
     }
 
-    fun saveTimersSync(timers: List<ActiveTimer>) {
-        runCatching {
+    fun saveTimersSync(timers: List<ActiveTimer>): Result<Unit> {
+        return runCatching {
             AtomicJsonStorage.writeAtomically(timersFile, json.encodeToString(timers), keepBackup = true)
         }.onFailure { logError("Failed to save timers", it) }
     }

@@ -162,12 +162,14 @@ data class FogliaUserPrefs(
     val servingsMap: Map<String, Int> = emptyMap(),
     val checkedIngs: Map<String, Set<Int>> = emptyMap(),
     val libraryGridMode: Boolean = false,
-    val librarySortOrder: LibrarySortOrder = LibrarySortOrder.RECENT
+    val librarySortOrder: LibrarySortOrder = LibrarySortOrder.RECENT,
+    val repeatExpiredTimerAlert: Boolean = true
 )
 
 data class ParsedRecipeResult(
     val recipe: Recipe,
-    val unrecognizedIngredients: List<String> = emptyList()
+    val unrecognizedIngredients: List<String> = emptyList(),
+    val ignoredSubheaders: List<String> = emptyList()
 )
 
 fun formatScaledAmount(amount: Double?, factor: Double): String {
@@ -258,6 +260,49 @@ fun updatedServingsAfterRecipeEdit(
     } else {
         currentServingsMap
     }
+}
+
+fun formatStepTimerLabel(
+    recipeTitle: String,
+    stepIndex: Int,
+    timerSubIndex: Int? = null,
+    totalStepTimers: Int = 1,
+    maxTitleLength: Int = 36
+): String {
+    val cleanTitle = recipeTitle.trim().replace(Regex("""\s+"""), " ")
+    val displayTitle = if (cleanTitle.length > maxTitleLength) {
+        cleanTitle.take(maxTitleLength - 1).trimEnd() + "…"
+    } else {
+        cleanTitle
+    }
+    val stepPart = if (totalStepTimers > 1 && timerSubIndex != null) {
+        "Passo ${stepIndex + 1}.${timerSubIndex + 1}"
+    } else {
+        "Passo ${stepIndex + 1}"
+    }
+    return if (displayTitle.isNotEmpty()) "$stepPart · $displayTitle" else stepPart
+}
+
+private val LEADING_NUMBER_REGEX = Regex("""^$NUM_TOKEN""")
+
+fun isIngredientSubheader(rawLine: String): Boolean {
+    val trimmed = rawLine.trim()
+    if (trimmed.isEmpty()) return false
+    if (trimmed.startsWith("###") || trimmed.startsWith("####")) return true
+    val clean = trimmed
+        .replace(Regex("""^[-*•]\s*"""), "")
+        .replace("**", "")
+        .replace("__", "")
+        .trim()
+    if (clean.isEmpty()) return false
+    if (clean.endsWith(":") && !LEADING_NUMBER_REGEX.containsMatchIn(clean)) {
+        return true
+    }
+    val isWholeLineBold = trimmed.startsWith("**") && trimmed.endsWith("**") && trimmed.length > 4
+    if (isWholeLineBold && clean.lowercase().startsWith("per ") && !LEADING_NUMBER_REGEX.containsMatchIn(clean)) {
+        return true
+    }
+    return false
 }
 
 private const val NUM_TOKEN = """(?:\d+\s+[½¼¾⅓⅔⅛]|\d+[½¼¾⅓⅔⅛]|\d+\s+\d+/\d+|\d+/\d+|\d+(?:[.,]\d+)?|[½¼¾⅓⅔⅛])"""
@@ -597,6 +642,7 @@ fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
     var mode = "header"
     val headerLines = mutableListOf<String>()
     val rawIngredients = mutableListOf<String>()
+    val ignoredSubheaders = mutableListOf<String>()
     val rawSteps = mutableListOf<String>()
 
     for (i in 1 until lines.size) {
@@ -619,7 +665,12 @@ fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
         }
 
         if (mode == "ing" || (Regex("""^[-*•]""").containsMatchIn(line) && mode != "step")) {
-            rawIngredients += line
+            if (isIngredientSubheader(line)) {
+                val label = line.replace(Regex("""^[#*\-•\s]+"""), "").replace("**", "").trimEnd(':').trim()
+                if (label.isNotEmpty()) ignoredSubheaders += label
+            } else {
+                rawIngredients += line
+            }
         } else if (mode == "step" || Regex("""^\d+[.)]\s+""").containsMatchIn(line)) {
             rawSteps += line
         } else if (mode == "header") {
@@ -691,7 +742,11 @@ fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
         tags = parsedTags,
         createdAt = System.currentTimeMillis()
     )
-    return ParsedRecipeResult(recipe = recipe, unrecognizedIngredients = unrecognized)
+    return ParsedRecipeResult(
+        recipe = recipe,
+        unrecognizedIngredients = unrecognized,
+        ignoredSubheaders = ignoredSubheaders
+    )
 }
 
 fun parseLLMRecipe(raw: String): Recipe? = parseLLMRecipeDetailed(raw)?.recipe

@@ -92,6 +92,7 @@ import io.github.adrianss31.foglia.data.RecipeStep
 import io.github.adrianss31.foglia.data.formatClock
 import io.github.adrianss31.foglia.data.formatDurationShort
 import io.github.adrianss31.foglia.data.formatIngredientQuantity
+import io.github.adrianss31.foglia.data.formatStepTimerLabel
 import io.github.adrianss31.foglia.data.scaleStepText
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -856,11 +857,12 @@ private fun CookStepIngredientsAndTimers(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             stepTimers.forEachIndexed { tIdx, sec ->
-                val timerLabel = if (stepTimers.size > 1) {
-                    "Passo ${pageIdx + 1}.${tIdx + 1} · ${recipe.title.substringBefore(" ")}"
-                } else {
-                    "Passo ${pageIdx + 1} · ${recipe.title.substringBefore(" ")}"
-                }
+                val timerLabel = formatStepTimerLabel(
+                    recipeTitle = recipe.title,
+                    stepIndex = pageIdx,
+                    timerSubIndex = tIdx,
+                    totalStepTimers = stepTimers.size
+                )
                 Button(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)

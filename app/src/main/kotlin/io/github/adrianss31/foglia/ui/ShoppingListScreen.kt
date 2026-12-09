@@ -49,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,9 +78,9 @@ fun ShoppingListScreen(
     onClearAll: () -> Unit,
     onShareList: () -> Unit
 ) {
-    var manualInput by remember { mutableStateOf("") }
-    var groupMode by remember { mutableStateOf(ShoppingGroupMode.ALL) }
-    var cartExpanded by remember { mutableStateOf(true) }
+    var manualInput by rememberSaveable { mutableStateOf("") }
+    var groupMode by rememberSaveable { mutableStateOf(ShoppingGroupMode.ALL) }
+    var cartExpanded by rememberSaveable { mutableStateOf(true) }
 
     val unchecked = remember(items) { items.filterNot { it.checked } }
     val checked = remember(items) { items.filter { it.checked } }

@@ -37,6 +37,8 @@ import androidx.compose.material.icons.rounded.Eco
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Upload
@@ -60,6 +62,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,9 +89,11 @@ fun LibraryScreen(
     isDark: Boolean,
     gridMode: Boolean,
     sortOrder: LibrarySortOrder,
+    repeatTimerAlert: Boolean = true,
     storageError: String? = null,
     contentPadding: PaddingValues,
     onToggleTheme: () -> Unit,
+    onToggleRepeatTimerAlert: () -> Unit = {},
     onToggleGridMode: () -> Unit,
     onChangeSortOrder: (LibrarySortOrder) -> Unit,
     onExportBackup: () -> Unit,
@@ -99,9 +104,9 @@ fun LibraryScreen(
     onOpenTimers: () -> Unit,
     onOpenRecipe: (String) -> Unit
 ) {
-    var searchQuery by remember { mutableStateOf("") }
-    var selectedFilter by remember { mutableStateOf("all") }
-    var selectedTag by remember { mutableStateOf<String?>(null) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var selectedFilter by rememberSaveable { mutableStateOf("all") }
+    var selectedTag by rememberSaveable { mutableStateOf<String?>(null) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
 
@@ -216,6 +221,19 @@ fun LibraryScreen(
                             onClick = {
                                 showOverflowMenu = false
                                 onToggleTheme()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(if (repeatTimerAlert) "Avviso timer: ripetuto" else "Avviso timer: singolo") },
+                            leadingIcon = {
+                                Icon(
+                                    if (repeatTimerAlert) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
+                                    contentDescription = null
+                                )
+                            },
+                            onClick = {
+                                showOverflowMenu = false
+                                onToggleRepeatTimerAlert()
                             }
                         )
                         HorizontalDivider()

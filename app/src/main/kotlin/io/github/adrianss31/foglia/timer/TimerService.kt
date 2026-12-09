@@ -22,6 +22,7 @@ import androidx.core.app.ServiceCompat
 import io.github.adrianss31.foglia.MainActivity
 import io.github.adrianss31.foglia.R
 import io.github.adrianss31.foglia.data.ActiveTimer
+import io.github.adrianss31.foglia.data.FogliaRepository
 import io.github.adrianss31.foglia.data.formatClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +37,8 @@ class TimerService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var tickerJob: Job? = null
+    private var repeatAlertJob: Job? = null
+    private val unacknowledgedExpiredIds = mutableSetOf<String>()
     private var isForeground = false
 
     override fun onCreate() {
@@ -54,10 +57,17 @@ class TimerService : Service() {
             ACTION_REMOVE -> {
                 if (timerId != null) {
                     TimerManager.removeTimer(this, timerId)
-                    cancelAlertNotification(timerId)
+                    acknowledgeAlert(timerId)
                 }
             }
-            ACTION_DISMISS_ALERT -> if (timerId != null) cancelAlertNotification(timerId)
+            ACTION_DISMISS_ALERT -> {
+                if (timerId != null) {
+                    TimerManager.dismissPrompt(this, timerId, notifyService = false)
+                    acknowledgeAlert(timerId)
+                } else {
+                    acknowledgeAllAlerts()
+                }
+            }
         }
 
         val activeList = TimerManager.timers.value
@@ -67,9 +77,19 @@ class TimerService : Service() {
             promoteOrUpdateOngoing(activeList)
             ensureTickerRunning()
             return START_STICKY
+        } else if (unacknowledgedExpiredIds.isNotEmpty() && repeatAlertJob?.isActive == true) {
+            tickerJob?.cancel()
+            tickerJob = null
+            if (isForeground) {
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                isForeground = false
+            }
+            return START_NOT_STICKY
         } else {
             tickerJob?.cancel()
             tickerJob = null
+            repeatAlertJob?.cancel()
+            repeatAlertJob = null
             if (isForeground) {
                 ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
                 isForeground = false
@@ -81,8 +101,64 @@ class TimerService : Service() {
 
     override fun onDestroy() {
         tickerJob?.cancel()
+        repeatAlertJob?.cancel()
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private fun acknowledgeAlert(timerId: String) {
+        synchronized(unacknowledgedExpiredIds) {
+            unacknowledgedExpiredIds.remove(timerId)
+            if (unacknowledgedExpiredIds.isEmpty()) {
+                repeatAlertJob?.cancel()
+                repeatAlertJob = null
+            }
+        }
+        cancelAlertNotification(timerId)
+    }
+
+    private fun acknowledgeAllAlerts() {
+        val ids = synchronized(unacknowledgedExpiredIds) {
+            val copy = unacknowledgedExpiredIds.toList()
+            unacknowledgedExpiredIds.clear()
+            repeatAlertJob?.cancel()
+            repeatAlertJob = null
+            copy
+        }
+        ids.forEach { cancelAlertNotification(it) }
+    }
+
+    private fun ensureRepeatAlertRunning() {
+        val repeatEnabled = runCatching { FogliaRepository(applicationContext).loadPrefsSync().repeatExpiredTimerAlert }
+            .getOrDefault(true)
+        if (!repeatEnabled) return
+        if (repeatAlertJob?.isActive == true) return
+
+        repeatAlertJob = serviceScope.launch {
+            repeat(MAX_REPEAT_ALERTS) {
+                delay(REPEAT_ALERT_INTERVAL_MS)
+                val stillPending = synchronized(unacknowledgedExpiredIds) {
+                    val activeIds = TimerManager.timers.value
+                        .filter { it.finished && !it.promptDismissed }
+                        .mapTo(HashSet()) { it.id }
+                    unacknowledgedExpiredIds.retainAll(activeIds)
+                    unacknowledgedExpiredIds.isNotEmpty()
+                }
+                val stillEnabled = runCatching {
+                    FogliaRepository(applicationContext).loadPrefsSync().repeatExpiredTimerAlert
+                }.getOrDefault(true)
+
+                if (!stillPending || !stillEnabled) {
+                    synchronized(unacknowledgedExpiredIds) { unacknowledgedExpiredIds.clear() }
+                    return@launch
+                }
+                playExpirationAlert()
+            }
+            synchronized(unacknowledgedExpiredIds) { unacknowledgedExpiredIds.clear() }
+            if (TimerManager.timers.value.none { it.running && !it.finished }) {
+                stopSelf()
+            }
+        }
     }
 
     private fun ensureTickerRunning() {
@@ -94,6 +170,10 @@ class TimerService : Service() {
                 if (finished.isNotEmpty()) {
                     playExpirationAlert()
                     finished.forEach { postExpiredNotification(it) }
+                    synchronized(unacknowledgedExpiredIds) {
+                        finished.forEach { unacknowledgedExpiredIds += it.id }
+                    }
+                    ensureRepeatAlertRunning()
                 }
                 val current = TimerManager.timers.value
                 if (current.any { it.running && !it.finished }) {
@@ -103,7 +183,9 @@ class TimerService : Service() {
                         ServiceCompat.stopForeground(this@TimerService, ServiceCompat.STOP_FOREGROUND_REMOVE)
                         isForeground = false
                     }
-                    stopSelf()
+                    if (repeatAlertJob?.isActive != true) {
+                        stopSelf()
+                    }
                     break
                 }
             }
@@ -235,6 +317,8 @@ class TimerService : Service() {
         const val ACTION_REMOVE = "io.github.adrianss31.foglia.timer.REMOVE"
         const val ACTION_DISMISS_ALERT = "io.github.adrianss31.foglia.timer.DISMISS_ALERT"
         const val EXTRA_TIMER_ID = "timer_id"
+        private const val REPEAT_ALERT_INTERVAL_MS = 25_000L
+        private const val MAX_REPEAT_ALERTS = 12
 
         fun alertNotifId(timerId: String): Int = 2000 + (timerId.hashCode() and 0x7FFF)
 
@@ -296,6 +380,16 @@ class TimerService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
+            val dismissIntent = PendingIntent.getService(
+                context,
+                timer.id.hashCode() + 4,
+                Intent(context, TimerService::class.java).apply {
+                    action = ACTION_DISMISS_ALERT
+                    putExtra(EXTRA_TIMER_ID, timer.id)
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
             val title = if (expiredWhileOffline) "Timer scaduto (a dispositivo spento)" else "Timer scaduto!"
             val text = if (expiredWhileOffline) {
                 "${timer.label} · scaduto durante lo spegnimento"
@@ -311,6 +405,8 @@ class TimerService : Service() {
                 .setCategory(NotificationCompat.CATEGORY_ALARM)
                 .setAutoCancel(true)
                 .setContentIntent(openIntent)
+                .setDeleteIntent(dismissIntent)
+                .addAction(0, "OK", dismissIntent)
                 .addAction(0, "Chiudi timer", removeIntent)
                 .build()
 

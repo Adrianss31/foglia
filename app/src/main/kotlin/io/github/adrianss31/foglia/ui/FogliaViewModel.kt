@@ -71,6 +71,9 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     private val _librarySortOrder = MutableStateFlow(LibrarySortOrder.RECENT)
     val librarySortOrder: StateFlow<LibrarySortOrder> = _librarySortOrder.asStateFlow()
 
+    private val _repeatExpiredTimerAlert = MutableStateFlow(true)
+    val repeatExpiredTimerAlert: StateFlow<Boolean> = _repeatExpiredTimerAlert.asStateFlow()
+
     private val _shoppingItems = MutableStateFlow<List<ShoppingItem>>(emptyList())
     val shoppingItems: StateFlow<List<ShoppingItem>> = _shoppingItems.asStateFlow()
 
@@ -110,6 +113,7 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
             _checkedIngs.value = prefs.checkedIngs
             _libraryGridMode.value = prefs.libraryGridMode
             _librarySortOrder.value = prefs.librarySortOrder
+            _repeatExpiredTimerAlert.value = prefs.repeatExpiredTimerAlert
         }
         viewModelScope.launch {
             _shoppingItems.value = repo.loadShoppingList()
@@ -146,19 +150,40 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
             servingsMap = _servingsMap.value,
             checkedIngs = _checkedIngs.value,
             libraryGridMode = _libraryGridMode.value,
-            librarySortOrder = _librarySortOrder.value
+            librarySortOrder = _librarySortOrder.value,
+            repeatExpiredTimerAlert = _repeatExpiredTimerAlert.value
         )
-        viewModelScope.launch { repo.savePrefs(snapshot) }
+        viewModelScope.launch {
+            repo.savePrefs(snapshot).onFailure {
+                showSnackbar("Errore nel salvataggio delle preferenze")
+            }
+        }
     }
 
-    private fun persistRecipes(updated: List<Recipe>) {
+    private fun persistRecipes(updated: List<Recipe>, onSaved: (() -> Unit)? = null) {
+        val previous = _recipes.value
         _recipes.value = updated
-        viewModelScope.launch { repo.saveRecipes(updated) }
+        viewModelScope.launch {
+            repo.saveRecipes(updated)
+                .onSuccess { onSaved?.invoke() }
+                .onFailure {
+                    _recipes.value = previous
+                    showSnackbar("Errore nel salvataggio: modifiche non salvate")
+                }
+        }
     }
 
-    private fun persistShopping(updated: List<ShoppingItem>) {
+    private fun persistShopping(updated: List<ShoppingItem>, onSaved: (() -> Unit)? = null) {
+        val previous = _shoppingItems.value
         _shoppingItems.value = updated
-        viewModelScope.launch { repo.saveShoppingList(updated) }
+        viewModelScope.launch {
+            repo.saveShoppingList(updated)
+                .onSuccess { onSaved?.invoke() }
+                .onFailure {
+                    _shoppingItems.value = previous
+                    showSnackbar("Errore nel salvataggio della lista spesa")
+                }
+        }
     }
 
     fun showSnackbar(
@@ -198,6 +223,7 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun onTimerDeepLinkReceived(recipeId: String?, stepIndex: Int?) {
+        TimerManager.dismissAllAlerts(appCtx)
         _incomingTimerDeepLink.value = TimerDeepLink(recipeId = recipeId, stepIndex = stepIndex)
     }
 
@@ -205,10 +231,18 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         _incomingTimerDeepLink.value = null
     }
 
+    fun toggleRepeatExpiredTimerAlert() {
+        val next = !_repeatExpiredTimerAlert.value
+        _repeatExpiredTimerAlert.value = next
+        persistPrefs()
+        showSnackbar(if (next) "Avviso timer ripetuto attivo" else "Avviso timer singolo attivo")
+    }
+
     fun resetToSampleRecipes() {
         _storageError.value = null
-        persistRecipes(INITIAL_RECIPES)
-        showSnackbar("Ricette di esempio caricate")
+        persistRecipes(INITIAL_RECIPES) {
+            showSnackbar("Ricette di esempio caricate")
+        }
     }
 
     fun emitVolumeStepDelta(delta: Int) {
@@ -232,20 +266,22 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun addRecipe(recipe: Recipe) {
         val withTimestamp = if (recipe.createdAt == 0L) recipe.copy(createdAt = System.currentTimeMillis()) else recipe
-        persistRecipes(listOf(withTimestamp) + _recipes.value)
-        showSnackbar("Salvata: ${withTimestamp.title}")
+        persistRecipes(listOf(withTimestamp) + _recipes.value) {
+            showSnackbar("Salvata: ${withTimestamp.title}")
+        }
     }
 
     fun updateRecipe(updated: Recipe) {
         val previous = _recipes.value.firstOrNull { it.id == updated.id }
         val next = _recipes.value.map { if (it.id == updated.id) updated else it }
-        persistRecipes(next)
-        val nextServings = updatedServingsAfterRecipeEdit(_servingsMap.value, previous, updated)
-        if (nextServings != _servingsMap.value) {
-            _servingsMap.value = nextServings
-            persistPrefs()
+        persistRecipes(next) {
+            val nextServings = updatedServingsAfterRecipeEdit(_servingsMap.value, previous, updated)
+            if (nextServings != _servingsMap.value) {
+                _servingsMap.value = nextServings
+                persistPrefs()
+            }
+            showSnackbar("Ricetta aggiornata")
         }
-        showSnackbar("Ricetta aggiornata")
     }
 
     fun deleteRecipe(recipeId: String) {

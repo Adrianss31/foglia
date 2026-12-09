@@ -129,46 +129,70 @@ object TimerManager {
         syncService(context.applicationContext)
     }
 
-    fun dismissPrompt(context: Context, id: String) {
+    fun dismissPrompt(context: Context, id: String, notifyService: Boolean = true) {
         ensureInitialized(context)
         _timers.update { list ->
             list.map { if (it.id == id) it.copy(promptDismissed = true) else it }
         }
         persist()
+        if (notifyService) {
+            val intent = Intent(context.applicationContext, TimerService::class.java).apply {
+                action = TimerService.ACTION_DISMISS_ALERT
+                putExtra(TimerService.EXTRA_TIMER_ID, id)
+            }
+            runCatching { context.applicationContext.startService(intent) }
+        }
+    }
+
+    fun dismissAllAlerts(context: Context) {
+        val intent = Intent(context.applicationContext, TimerService::class.java).apply {
+            action = TimerService.ACTION_DISMISS_ALERT
+        }
+        runCatching { context.applicationContext.startService(intent) }
+    }
+
+    internal data class TickOutcome(
+        val updatedTimers: List<ActiveTimer>,
+        val newlyFinished: List<ActiveTimer>,
+        val shouldPersist: Boolean
+    )
+
+    internal fun computeTick(timers: List<ActiveTimer>, now: Long): TickOutcome {
+        val newlyFinished = mutableListOf<ActiveTimer>()
+        val updated = timers.map { t ->
+            if (t.running && !t.finished) {
+                val rem = computeRemainingSec(t, now)
+                if (rem <= 0) {
+                    val done = t.copy(remainingSec = 0, running = false, finished = true, endAtEpochMs = null)
+                    newlyFinished += done
+                    done
+                } else if (rem != t.remainingSec) {
+                    t.copy(remainingSec = rem)
+                } else {
+                    t
+                }
+            } else {
+                t
+            }
+        }
+        // Only persist on state transition (expiration), never on routine 1-second countdown ticks
+        return TickOutcome(
+            updatedTimers = updated,
+            newlyFinished = newlyFinished,
+            shouldPersist = newlyFinished.isNotEmpty()
+        )
     }
 
     fun tick(context: Context): List<ActiveTimer> {
         ensureInitialized(context)
-        val now = System.currentTimeMillis()
-        val newlyFinished = mutableListOf<ActiveTimer>()
-        var changed = false
+        val outcome = computeTick(_timers.value, System.currentTimeMillis())
+        _timers.value = outcome.updatedTimers
 
-        _timers.update { list ->
-            list.map { t ->
-                if (t.running && !t.finished) {
-                    val rem = computeRemainingSec(t, now)
-                    if (rem <= 0) {
-                        changed = true
-                        val done = t.copy(remainingSec = 0, running = false, finished = true, endAtEpochMs = null)
-                        newlyFinished += done
-                        done
-                    } else if (rem != t.remainingSec) {
-                        changed = true
-                        t.copy(remainingSec = rem)
-                    } else {
-                        t
-                    }
-                } else {
-                    t
-                }
-            }
-        }
-
-        if (changed) {
+        if (outcome.shouldPersist) {
             persist()
         }
-        newlyFinished.forEach { _expiredEvents.tryEmit(it) }
-        return newlyFinished
+        outcome.newlyFinished.forEach { _expiredEvents.tryEmit(it) }
+        return outcome.newlyFinished
     }
 
     internal fun reconcileTimersOnBoot(

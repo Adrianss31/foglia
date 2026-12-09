@@ -263,4 +263,90 @@ class FogliaReliabilityTest {
         // Only the timer that expired while offline should trigger a notification
         assertEquals(listOf("t-exp"), newlyExpired.map { it.id })
     }
+
+    // --- Issue #27: Save failure propagation ---
+
+    @Test
+    fun atomicWrite_failsCleanlyWhenTargetIsDirectory() {
+        val dirAsTarget = tempFolder.newFolder("not_a_file")
+        File(dirAsTarget, "blocker").writeText("x")
+        val result = runCatching {
+            AtomicJsonStorage.writeAtomically(dirAsTarget, "{}", keepBackup = true)
+        }
+        assertTrue(result.isFailure)
+    }
+
+    // --- Issue #28: Ingredient subheaders excluded from ingredients ---
+
+    @Test
+    fun parseLLMRecipeDetailed_excludesIngredientSubheadersAndReportsThem() {
+        val raw = """
+            # Crostata alla Crema
+            Porzioni: 6 | Tempo: 50 min | Categoria: Dolci
+
+            ## Ingredienti
+            Per la frolla:
+            - 250 g farina 00
+            - 125 g burro
+            **Per la crema:**
+            - 500 ml latte
+            - 100 g zucchero
+            ### Per decorare
+            - q.b. zucchero a velo
+
+            ## Preparazione
+            1. Prepara la frolla e lascia riposare 30 min.
+            2. Cuoci la crema e farcisci.
+        """.trimIndent()
+
+        val result = parseLLMRecipeDetailed(raw)
+        assertNotNull(result)
+        val names = result!!.recipe.ingredients.map { it.name }
+        assertEquals(5, names.size)
+        assertFalse(names.any { it.contains("frolla", ignoreCase = true) || it.contains("crema", ignoreCase = true) || it.contains("decorare", ignoreCase = true) })
+        assertEquals(listOf("Per la frolla", "Per la crema", "Per decorare"), result.ignoredSubheaders)
+    }
+
+    // --- Issue #29: Timer tick does not persist every second ---
+
+    @Test
+    fun computeTick_doesNotPersistOnCountdownTickButPersistsOnExpiration() {
+        val now = 2_000_000L
+        val runningTimer = ActiveTimer(
+            id = "t1",
+            label = "Passo 1 · Risotto",
+            totalSec = 60,
+            remainingSec = 60,
+            running = true,
+            finished = false,
+            endAtEpochMs = now + 60_000L
+        )
+
+        val midTick = TimerManager.computeTick(listOf(runningTimer), now + 1_000L)
+        assertEquals(59, midTick.updatedTimers.first().remainingSec)
+        assertTrue(midTick.newlyFinished.isEmpty())
+        assertFalse(midTick.shouldPersist)
+
+        val endTick = TimerManager.computeTick(midTick.updatedTimers, now + 61_000L)
+        assertTrue(endTick.updatedTimers.first().finished)
+        assertEquals(1, endTick.newlyFinished.size)
+        assertTrue(endTick.shouldPersist)
+    }
+
+    // --- Issue #31: Distinguishable full timer labels ---
+
+    @Test
+    fun formatStepTimerLabel_keepsFullTitleAndDistinguishesSimilarRecipes() {
+        val labelA = formatStepTimerLabel("Pasta al pomodoro", stepIndex = 1)
+        val labelB = formatStepTimerLabel("Pasta alla norma", stepIndex = 1)
+        assertEquals("Passo 2 · Pasta al pomodoro", labelA)
+        assertEquals("Passo 2 · Pasta alla norma", labelB)
+        assertFalse(labelA == labelB)
+
+        val articleTitle = formatStepTimerLabel("Il risotto allo zafferano", stepIndex = 0)
+        assertEquals("Passo 1 · Il risotto allo zafferano", articleTitle)
+
+        val multi = formatStepTimerLabel("Lasagna", stepIndex = 2, timerSubIndex = 1, totalStepTimers = 2)
+        assertEquals("Passo 3.2 · Lasagna", multi)
+    }
 }
