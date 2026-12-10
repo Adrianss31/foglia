@@ -349,4 +349,96 @@ class FogliaReliabilityTest {
         val multi = formatStepTimerLabel("Lasagna", stepIndex = 2, timerSubIndex = 1, totalStepTimers = 2)
         assertEquals("Passo 3.2 · Lasagna", multi)
     }
+
+    // --- Issue #34: Partial ingredient fractions in Cook Mode ---
+
+    @Test
+    fun parseStepLine_detectsPartialIngredientFractionsAndFormatsScaled() {
+        val ings = listOf(
+            Ingredient(amount = 250.0, unit = "g", name = "burro"),
+            Ingredient(amount = 300.0, unit = "ml", name = "latte"),
+            Ingredient(amount = 100.0, unit = "g", name = "zucchero")
+        )
+
+        val stepHalf = parseStepLine("Fai sciogliere metà del burro in padella.", ings)
+        assertEquals(0.5, stepHalf.ingFractions[0]!!, 0.01)
+        assertEquals("125 g (metà di 250 g)", formatStepIngredientQuantity(ings[0], 1.0, stepHalf.ingFractions[0]))
+        assertEquals("250 g (metà di 500 g)", formatStepIngredientQuantity(ings[0], 2.0, stepHalf.ingFractions[0]))
+
+        val stepThird = parseStepLine("Versa un terzo del latte tiepido.", ings)
+        assertEquals(1.0 / 3.0, stepThird.ingFractions[1]!!, 0.01)
+        assertEquals("100 ml (⅓ di 300 ml)", formatStepIngredientQuantity(ings[1], 1.0, stepThird.ingFractions[1]))
+
+        val stepAsciiHalf = parseStepLine("Aggiungi 1/2 dello zucchero.", ings)
+        assertEquals(0.5, stepAsciiHalf.ingFractions[2]!!, 0.01)
+
+        val stepUnicodeThird = parseStepLine("Unisci ⅓ del latte.", ings)
+        assertEquals(1.0 / 3.0, stepUnicodeThird.ingFractions[1]!!, 0.01)
+
+        val stepFull = parseStepLine("Aggiungi il burro rimasto.", ings)
+        assertNull(stepFull.ingFractions[0])
+        assertEquals("250 g", formatStepIngredientQuantity(ings[0], 1.0, stepFull.ingFractions[0]))
+    }
+
+    // --- Issue #35: AI prompts explicitly ask for copy-pasteable Foglia output ---
+
+    @Test
+    fun aiPromptTemplates_includeCopyPasteableInstruction() {
+        val sys = buildPromptTemplate(isSystemMode = true).lowercase()
+        val end = buildPromptTemplate(isSystemMode = false).lowercase()
+        val refine = buildAiRefinePrompt(INITIAL_RECIPES.first(), AiRefinePreset.LIGHTER).lowercase()
+
+        assertTrue(sys.contains("copia-incollabile") && sys.contains("incollare"))
+        assertTrue(end.contains("copia-incollabile") && end.contains("incollare"))
+        assertTrue(refine.contains("copia-incollabile") && refine.contains("incollare"))
+    }
+
+    // --- Issue #36: "Per 30 min" must not be parsed as 16 servings ---
+
+    @Test
+    fun parseLLMRecipe_doesNotMisreadTimeAsServingsAndIgnoresStepServings() {
+        val rawTimeOnly = """
+            # Torta Semplice
+            Per 30 min
+
+            ## Ingredienti
+            - 200 g farina
+
+            ## Preparazione
+            1. Cuoci in forno per 30 min.
+        """.trimIndent()
+        val r1 = parseLLMRecipe(rawTimeOnly)
+        assertNotNull(r1)
+        assertEquals(2, r1!!.baseServings)
+        assertEquals(30, r1.timeMin)
+
+        val rawPeople = """
+            # Torta Semplice
+            Per 4 persone | Tempo: 30 min
+
+            ## Ingredienti
+            - 200 g farina
+
+            ## Preparazione
+            1. Cuoci in forno.
+        """.trimIndent()
+        val r2 = parseLLMRecipe(rawPeople)
+        assertNotNull(r2)
+        assertEquals(4, r2!!.baseServings)
+        assertEquals(30, r2.timeMin)
+
+        val rawInSteps = """
+            # Torta Semplice
+            Tempo: 25 min
+
+            ## Ingredienti
+            - 200 g farina
+
+            ## Preparazione
+            1. Dividi l'impasto in porzioni: 8 fette uguali per 8 persone.
+        """.trimIndent()
+        val r3 = parseLLMRecipe(rawInSteps)
+        assertNotNull(r3)
+        assertEquals(2, r3!!.baseServings)
+    }
 }

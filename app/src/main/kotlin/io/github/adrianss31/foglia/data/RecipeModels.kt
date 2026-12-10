@@ -40,7 +40,8 @@ data class RecipeStep(
     val durationSec: Int? = null,
     val ingIndices: List<Int> = emptyList(),
     val note: String = "",
-    val extraDurationsSec: List<Int> = emptyList()
+    val extraDurationsSec: List<Int> = emptyList(),
+    val ingFractions: Map<Int, Double> = emptyMap()
 ) {
     val allDurationsSec: List<Int>
         get() = buildList {
@@ -203,6 +204,52 @@ fun formatIngredientQuantity(ing: Ingredient, factor: Double = 1.0): String {
         else -> ""
     }
     return listOf(amountPart, ing.unit).filter { it.isNotBlank() }.joinToString(" ")
+}
+
+private fun stepFractionLabel(fraction: Double): String = when {
+    abs(fraction - 0.5) < 0.04 -> "metà"
+    abs(fraction - (1.0 / 3.0)) < 0.04 -> "⅓"
+    abs(fraction - (2.0 / 3.0)) < 0.04 -> "⅔"
+    abs(fraction - 0.25) < 0.04 -> "¼"
+    abs(fraction - 0.75) < 0.04 -> "¾"
+    else -> formatScaledAmount(fraction, 1.0)
+}
+
+private val PARTIAL_FRACTION_PATTERNS: List<Pair<Regex, Double>> = listOf(
+    Regex("""(?:la\s+)?metà(?:\s+(?:del|della|dello|dei|degli|delle|di|d['’]))?\s*$""", RegexOption.IGNORE_CASE) to 0.5,
+    Regex("""(?:un\s+)?terzo(?:\s+(?:del|della|dello|dei|degli|delle|di|d['’]))?\s*$""", RegexOption.IGNORE_CASE) to (1.0 / 3.0),
+    Regex("""(?:due\s+)terzi(?:\s+(?:del|della|dello|dei|degli|delle|di|d['’]))?\s*$""", RegexOption.IGNORE_CASE) to (2.0 / 3.0),
+    Regex("""(?:un\s+)?quarto(?:\s+(?:del|della|dello|dei|degli|delle|di|d['’]))?\s*$""", RegexOption.IGNORE_CASE) to 0.25,
+    Regex("""(?:tre\s+)quarti(?:\s+(?:del|della|dello|dei|degli|delle|di|d['’]))?\s*$""", RegexOption.IGNORE_CASE) to 0.75,
+    Regex("""(?:½|1/2)\s+(?:del|della|dello|dei|degli|delle|di|d['’])\s*$""", RegexOption.IGNORE_CASE) to 0.5,
+    Regex("""(?:⅓|1/3)\s+(?:del|della|dello|dei|degli|delle|di|d['’])\s*$""", RegexOption.IGNORE_CASE) to (1.0 / 3.0),
+    Regex("""(?:⅔|2/3)\s+(?:del|della|dello|dei|degli|delle|di|d['’])\s*$""", RegexOption.IGNORE_CASE) to (2.0 / 3.0),
+    Regex("""(?:¼|1/4)\s+(?:del|della|dello|dei|degli|delle|di|d['’])\s*$""", RegexOption.IGNORE_CASE) to 0.25,
+    Regex("""(?:¾|3/4)\s+(?:del|della|dello|dei|degli|delle|di|d['’])\s*$""", RegexOption.IGNORE_CASE) to 0.75
+)
+
+fun detectStepIngredientFraction(stepText: String, ingredient: Ingredient): Double? {
+    val kw = ingredient.name.lowercase().split(Regex("""\s+""")).firstOrNull { it.length > 3 } ?: return null
+    val lowerStep = stepText.lowercase()
+    val kwIdx = lowerStep.indexOf(kw)
+    if (kwIdx <= 0) return null
+    val prefixWindow = lowerStep.substring((kwIdx - 28).coerceAtLeast(0), kwIdx)
+    for ((regex, fraction) in PARTIAL_FRACTION_PATTERNS) {
+        if (regex.containsMatchIn(prefixWindow)) {
+            return fraction
+        }
+    }
+    return null
+}
+
+fun formatStepIngredientQuantity(ing: Ingredient, factor: Double, stepFraction: Double?): String {
+    if (stepFraction == null || ing.amount == null || stepFraction <= 0.0 || stepFraction >= 1.0) {
+        return formatIngredientQuantity(ing, factor)
+    }
+    val partialQty = formatIngredientQuantity(ing, factor * stepFraction)
+    val totalQty = formatIngredientQuantity(ing, factor)
+    if (partialQty.isBlank() || totalQty.isBlank()) return totalQty
+    return "$partialQty (${stepFractionLabel(stepFraction)} di $totalQty)"
 }
 
 fun formatClock(seconds: Int): String {
@@ -587,16 +634,24 @@ fun parseStepLine(rawLine: String, ingredients: List<Ingredient>, existingNote: 
     }
 
     val lowerStep = cleanStep.lowercase()
-    val linked = ingredients.mapIndexedNotNull { idx, ing ->
+    val linked = mutableListOf<Int>()
+    val fractions = mutableMapOf<Int, Double>()
+    ingredients.forEachIndexed { idx, ing ->
         val kw = ing.name.lowercase().split(Regex("""\s+""")).firstOrNull { it.length > 3 }
-        if (kw != null && lowerStep.contains(kw)) idx else null
+        if (kw != null && lowerStep.contains(kw)) {
+            linked += idx
+            detectStepIngredientFraction(cleanStep, ing)?.let { frac ->
+                fractions[idx] = frac
+            }
+        }
     }
     return RecipeStep(
         text = cleanStep,
         durationSec = durations.firstOrNull(),
         ingIndices = linked,
         note = existingNote,
-        extraDurationsSec = if (durations.size > 1) durations.drop(1) else emptyList()
+        extraDurationsSec = if (durations.size > 1) durations.drop(1) else emptyList(),
+        ingFractions = fractions
     )
 }
 
@@ -683,10 +738,10 @@ fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
     val headerBlock = (listOf(lines[0]) + headerLines).joinToString("\n")
     val headerLower = headerBlock.lowercase()
 
-    val servings = Regex("""(?:porzioni|persone|per)\s*:?\s*(\d+)""")
+    val servings = Regex("""(?:porzioni|persone)\s*:?\s*(\d+)""")
         .find(headerLower)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, 16)
-        ?: Regex("""(?:porzioni|persone)\s*:?\s*(\d+)""")
-            .find(raw.lowercase())?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, 16)
+        ?: Regex("""\bper\s+(\d+)\s*(?:persone|porzioni|commensali|ospiti)\b""")
+            .find(headerLower)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, 16)
         ?: 2
 
     // Priority 1: explicit "Tempo: ..." label in header
@@ -1009,10 +1064,11 @@ Tag: veloce, vegetariano
 2. Passaggio successivo senza timer.
     """.trimIndent()
 
+    val copyPasteNote = "Restituisci l'output in formato copia-incollabile, pronto da incollare direttamente nell'import di Foglia, senza blocchi di codice né testo extra."
     return if (isSystemMode) {
-        "Quando ti chiedo di formattare o esportare una ricetta per Foglia, rispondi SEMPRE e SOLO con questo formato markdown (Categoria: $cats; inserisci [timer: X min] alla fine di ogni passaggio con cottura o riposo; niente introduzioni né commenti finali):\n\n$schema"
+        "Quando ti chiedo di formattare o esportare una ricetta per Foglia, rispondi SEMPRE e SOLO con questo formato markdown (Categoria: $cats; inserisci [timer: X min] alla fine di ogni passaggio con cottura o riposo; niente introduzioni né commenti finali). $copyPasteNote\n\n$schema"
     } else {
-        "Perfetto! Ora riscrivi la versione finale di questa ricetta usando ESATTAMENTE e SOLO questo formato compatibile con l'app Foglia (niente testo prima o dopo; Categoria: $cats; aggiungi [timer: X min] alla fine di ogni passaggio che richiede un timer):\n\n$schema"
+        "Perfetto! Ora riscrivi la versione finale di questa ricetta usando ESATTAMENTE e SOLO questo formato compatibile con l'app Foglia (niente testo prima o dopo; Categoria: $cats; aggiungi [timer: X min] alla fine di ogni passaggio che richiede un timer). $copyPasteNote\n\n$schema"
     }
 }
 
@@ -1034,7 +1090,7 @@ fun buildAiRefinePrompt(
         appendLine("Adatta la seguente ricetta secondo questa richiesta:")
         appendLine(requestParts)
         appendLine()
-        appendLine("Rispondi SOLO con la ricetta aggiornata nello stesso formato markdown compatibile con Foglia (Categoria: $cats; mantieni [timer: X min] nei passaggi con cottura o riposo; niente introduzioni né commenti finali):")
+        appendLine("Rispondi SOLO con la ricetta aggiornata nello stesso formato markdown compatibile con Foglia (Categoria: $cats; mantieni [timer: X min] nei passaggi con cottura o riposo; niente introduzioni né commenti finali). Restituisci l'output in formato copia-incollabile, pronto da incollare direttamente nell'import di Foglia, senza blocchi di codice né testo extra:")
         appendLine()
         append(md)
     }

@@ -95,8 +95,8 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     private val _recipesLoaded = MutableStateFlow(false)
     val recipesLoaded: StateFlow<Boolean> = _recipesLoaded.asStateFlow()
 
-    private val _snackbarEvent = MutableStateFlow<SnackbarEvent?>(null)
-    val snackbarEvent: StateFlow<SnackbarEvent?> = _snackbarEvent.asStateFlow()
+    private val _snackbarQueue = MutableStateFlow<List<SnackbarEvent>>(emptyList())
+    val snackbarQueue: StateFlow<List<SnackbarEvent>> = _snackbarQueue.asStateFlow()
 
     private val _volumeStepEvents = MutableSharedFlow<Int>(extraBufferCapacity = 8)
     val volumeStepEvents: SharedFlow<Int> = _volumeStepEvents.asSharedFlow()
@@ -192,16 +192,17 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         onAction: (() -> Unit)? = null,
         onDismissed: (() -> Unit)? = null
     ) {
-        _snackbarEvent.value = SnackbarEvent(
+        val event = SnackbarEvent(
             message = msg,
             actionLabel = actionLabel,
             onAction = onAction,
             onDismissed = onDismissed
         )
+        _snackbarQueue.update { it + event }
     }
 
-    fun clearSnackbar() {
-        _snackbarEvent.value = null
+    fun consumeSnackbar(id: Long) {
+        _snackbarQueue.update { list -> list.filterNot { it.id == id } }
     }
 
     fun onSharedTextReceived(text: String) {
@@ -224,6 +225,10 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onTimerDeepLinkReceived(recipeId: String?, stepIndex: Int?) {
         TimerManager.dismissAllAlerts(appCtx)
+        _incomingTimerDeepLink.value = TimerDeepLink(recipeId = recipeId, stepIndex = stepIndex)
+    }
+
+    fun onCookSessionDeepLinkReceived(recipeId: String?, stepIndex: Int?) {
         _incomingTimerDeepLink.value = TimerDeepLink(recipeId = recipeId, stepIndex = stepIndex)
     }
 
@@ -329,6 +334,29 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
             } else r
         }
         persistRecipes(next)
+    }
+
+    fun completeRecipeCooking(recipeId: String) {
+        markRecipeCooked(recipeId)
+        val prevServings = _servingsMap.value[recipeId]
+        val prevChecked = _checkedIngs.value[recipeId]
+        val hadProgress = prevServings != null || !prevChecked.isNullOrEmpty()
+        if (hadProgress) {
+            _servingsMap.update { it - recipeId }
+            _checkedIngs.update { it - recipeId }
+            persistPrefs()
+            showSnackbar(
+                msg = "Ricetta completata — spunte e porzioni azzerate",
+                actionLabel = "Annulla",
+                onAction = {
+                    if (prevServings != null) _servingsMap.update { it + (recipeId to prevServings) }
+                    if (prevChecked != null) _checkedIngs.update { it + (recipeId to prevChecked) }
+                    persistPrefs()
+                }
+            )
+        } else {
+            showSnackbar("Ricetta completata — buon appetito!")
+        }
     }
 
     fun toggleFavorite(recipeId: String) {

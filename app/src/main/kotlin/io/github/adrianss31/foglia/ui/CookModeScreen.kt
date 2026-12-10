@@ -86,14 +86,19 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.adrianss31.foglia.data.ActiveTimer
 import io.github.adrianss31.foglia.data.Recipe
 import io.github.adrianss31.foglia.data.RecipeStep
+import io.github.adrianss31.foglia.data.detectStepIngredientFraction
 import io.github.adrianss31.foglia.data.formatClock
 import io.github.adrianss31.foglia.data.formatDurationShort
-import io.github.adrianss31.foglia.data.formatIngredientQuantity
+import io.github.adrianss31.foglia.data.formatStepIngredientQuantity
 import io.github.adrianss31.foglia.data.formatStepTimerLabel
 import io.github.adrianss31.foglia.data.scaleStepText
+import io.github.adrianss31.foglia.timer.CookSessionNotification
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -117,6 +122,7 @@ fun CookModeScreen(
     checkedIndices: Set<Int>,
     timersFlow: StateFlow<List<ActiveTimer>>,
     volumeStepEvents: SharedFlow<Int>,
+    onStepChanged: (Int) -> Unit = {},
     onClose: () -> Unit,
     onToggleIngredient: (Int) -> Unit,
     onStartTimer: (Int, String, Int) -> Unit,
@@ -216,11 +222,44 @@ fun CookModeScreen(
         }
     }
 
-    // Stop speech when user swipes to another step
+    // Stop speech when user swipes to another step & report current step for rotation/notification
     LaunchedEffect(pagerState.currentPage) {
+        onStepChanged(pagerState.currentPage)
         if (isSpeaking) {
             ttsEngine?.stop()
             isSpeaking = false
+        }
+    }
+
+    // Ongoing Cook Mode notification when app is backgrounded while cooking
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, recipe, currentServings) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    val idx = pagerState.currentPage.coerceIn(0, (recipe.steps.size - 1).coerceAtLeast(0))
+                    val st = recipe.steps.getOrNull(idx)
+                    if (st != null) {
+                        val factorNow = currentServings.toDouble() / recipe.baseServings.coerceAtLeast(1)
+                        CookSessionNotification.showOrUpdate(
+                            context = context,
+                            recipeId = recipe.id,
+                            recipeTitle = recipe.title,
+                            stepIndex = idx,
+                            totalSteps = recipe.steps.size,
+                            stepText = scaleStepText(st.text, factorNow, recipe.ingredients)
+                        )
+                    }
+                }
+                Lifecycle.Event.ON_START -> {
+                    CookSessionNotification.cancel(context)
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
@@ -249,7 +288,8 @@ fun CookModeScreen(
         val step = recipe.steps.getOrNull(page) ?: return
         val ingSpeech = step.ingIndices.mapNotNull { idx ->
             val ing = recipe.ingredients.getOrNull(idx) ?: return@mapNotNull null
-            val qty = formatIngredientQuantity(ing, factor)
+            val frac = step.ingFractions[idx] ?: detectStepIngredientFraction(step.text, ing)
+            val qty = formatStepIngredientQuantity(ing, factor, frac)
             if (qty.isNotBlank()) "$qty di ${ing.name}" else ing.name
         }.joinToString(", ")
 
@@ -819,7 +859,8 @@ private fun CookStepIngredientsAndTimers(
             step.ingIndices.forEach { ingIdx ->
                 val ing = recipe.ingredients.getOrNull(ingIdx) ?: return@forEach
                 val isChecked = ingIdx in checkedIndices
-                val qty = formatIngredientQuantity(ing, factor)
+                val stepFraction = step.ingFractions[ingIdx] ?: detectStepIngredientFraction(step.text, ing)
+                val qty = formatStepIngredientQuantity(ing, factor, stepFraction)
                 Surface(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)

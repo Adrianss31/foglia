@@ -77,6 +77,15 @@ class MainActivity : ComponentActivity() {
                 }
                 viewModel.onTimerDeepLinkReceived(recipeId, stepIndex)
             }
+            ACTION_OPEN_COOK_SESSION -> {
+                val recipeId = intent.getStringExtra(EXTRA_RECIPE_ID)
+                val stepIndex = if (intent.hasExtra(EXTRA_STEP_INDEX)) {
+                    intent.getIntExtra(EXTRA_STEP_INDEX, 0)
+                } else {
+                    null
+                }
+                viewModel.onCookSessionDeepLinkReceived(recipeId, stepIndex)
+            }
         }
     }
 
@@ -85,6 +94,7 @@ class MainActivity : ComponentActivity() {
         const val ACTION_SHOPPING = "io.github.adrianss31.foglia.ACTION_SHOPPING"
         const val ACTION_TONIGHT = "io.github.adrianss31.foglia.ACTION_TONIGHT"
         const val ACTION_OPEN_TIMER = "io.github.adrianss31.foglia.ACTION_OPEN_TIMER"
+        const val ACTION_OPEN_COOK_SESSION = "io.github.adrianss31.foglia.ACTION_OPEN_COOK_SESSION"
         const val EXTRA_RECIPE_ID = "recipe_id"
         const val EXTRA_STEP_INDEX = "step_index"
     }

@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import io.github.adrianss31.foglia.data.BackupImportMode
 import io.github.adrianss31.foglia.data.formatShoppingListText
+import io.github.adrianss31.foglia.timer.CookSessionNotification
 
 private enum class AppScreen(val depth: Int) {
     LIBRARY(0),
@@ -102,7 +103,8 @@ fun FogliaApp(
     val pendingBackupImport by viewModel.pendingBackupImport.collectAsState()
     val storageError by viewModel.storageError.collectAsState()
     val recipesLoaded by viewModel.recipesLoaded.collectAsState()
-    val snackbarEvent by viewModel.snackbarEvent.collectAsState()
+    val snackbarQueue by viewModel.snackbarQueue.collectAsState()
+    val currentSnackbar = snackbarQueue.firstOrNull()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -122,9 +124,12 @@ fun FogliaApp(
     var showAddToShoppingSheet by rememberSaveable { mutableStateOf(false) }
     var showTonightSheet by rememberSaveable { mutableStateOf(false) }
 
-    // Keep MainActivity volume-key hook synced with Cook Mode state
+    // Keep MainActivity volume-key hook synced with Cook Mode state & clear cook notification on exit
     DisposableEffect(currentScreen) {
         viewModel.isCookModeActive = (currentScreen == AppScreen.COOK)
+        if (currentScreen != AppScreen.COOK) {
+            CookSessionNotification.cancel(context)
+        }
         onDispose {
             if (currentScreen == AppScreen.COOK) {
                 viewModel.isCookModeActive = false
@@ -208,8 +213,8 @@ fun FogliaApp(
         viewModel.consumeTimerDeepLink()
     }
 
-    LaunchedEffect(snackbarEvent?.id) {
-        val ev = snackbarEvent ?: return@LaunchedEffect
+    LaunchedEffect(currentSnackbar?.id) {
+        val ev = currentSnackbar ?: return@LaunchedEffect
         val result = snackbarHostState.showSnackbar(
             message = ev.message,
             actionLabel = ev.actionLabel,
@@ -220,7 +225,7 @@ fun FogliaApp(
             SnackbarResult.ActionPerformed -> ev.onAction?.invoke()
             SnackbarResult.Dismissed -> ev.onDismissed?.invoke()
         }
-        viewModel.clearSnackbar()
+        viewModel.consumeSnackbar(ev.id)
     }
 
     val activeRecipe = recipes.firstOrNull { it.id == currentRecipeId }
@@ -552,7 +557,11 @@ fun FogliaApp(
                             checkedIndices = checkedMap[activeRecipe.id] ?: emptySet(),
                             timersFlow = viewModel.timers,
                             volumeStepEvents = viewModel.volumeStepEvents,
-                            onClose = { currentScreen = AppScreen.DETAIL },
+                            onStepChanged = { cookInitialStep = it },
+                            onClose = {
+                                CookSessionNotification.cancel(context)
+                                currentScreen = AppScreen.DETAIL
+                            },
                             onToggleIngredient = { idx -> viewModel.toggleIngredientChecked(activeRecipe.id, idx) },
                             onStartTimer = { sec, label, stepIdx ->
                                 ensureNotificationPermissionAndStartTimer(sec, label, activeRecipe.id, stepIdx)
@@ -565,8 +574,8 @@ fun FogliaApp(
                             onEditStepNote = { idx -> noteTarget = NoteTarget.StepNote(idx) },
                             onEditRecipeNote = { noteTarget = NoteTarget.RecipeNote },
                             onFinishRecipe = {
-                                viewModel.markRecipeCooked(activeRecipe.id)
-                                viewModel.showSnackbar("Ricetta completata — buon appetito!")
+                                CookSessionNotification.cancel(context)
+                                viewModel.completeRecipeCooking(activeRecipe.id)
                                 currentScreen = AppScreen.DETAIL
                             }
                         )
