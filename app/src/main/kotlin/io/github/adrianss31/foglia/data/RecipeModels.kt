@@ -376,12 +376,12 @@ private val QB_PREFIX_REGEX = Regex("""^(?:q\.?\s*b\.?|quanto\s+basta)\s+(?:di\s
 private val QB_SUFFIX_REGEX = Regex("""^(.+?)\s*(?:,\s*|\s+)(?:q\.?\s*b\.?|quanto\s+basta)\.?$""", RegexOption.IGNORE_CASE)
 
 private val BRACKET_TIMER_REGEX = Regex(
-    """\[timer:\s*(?:(\d+)\s*(?:ore|ora|h\b)(?:\s*(?:e\s*)?(\d+)\s*(?:minuti|minuto|min|m\b))?|(\d+)\s*(minuti|minuto|min|secondi|sec))\]""",
+    """\[timer:\s*(?:(\d+)\s*(?:ore|ora|h\b)(?:\s*(?:e\s*)?(\d+)\s*(?:minuti|minuto|min|m\b))?(?:\s*(?:e\s*)?(\d+)\s*(?:secondi|secondo|sec|s\b))?|(\d+)\s*(minuti|minuto|min)(?:\s*(?:e\s*)?(\d+)\s*(?:secondi|secondo|sec|s\b))?|(\d+)\s*(secondi|secondo|sec))\]""",
     RegexOption.IGNORE_CASE
 )
 
 private val NATURAL_TIMER_REGEX = Regex(
-    """(?:(\d+)\s*(?:ore|ora|h\b)(?:\s*(?:e\s*)?(\d+)\s*(?:minuti|minuto|min|m\b))?|(\d+)\s*(minuti|minuto|min\b))""",
+    """(?:(\d+)\s*(?:ore|ora|h\b)(?:\s*(?:e\s*)?(\d+)\s*(?:minuti|minuto|min|m\b))?(?:\s*(?:e\s*)?(\d+)\s*(?:secondi|secondo|sec\b))?|(\d+)\s*(?:minuti|minuto|min\b)(?:\s*(?:e\s*)?(\d+)\s*(?:secondi|secondo|sec\b))?|(\d+)\s*(?:secondi|secondo|sec\b))""",
     RegexOption.IGNORE_CASE
 )
 
@@ -603,33 +603,44 @@ fun parseStepLine(rawLine: String, ingredients: List<Ingredient>, existingNote: 
     if (bracketMatches.isNotEmpty()) {
         for (m in bracketMatches) {
             val hours = m.groupValues[1].toIntOrNull()
-            if (hours != null) {
-                val mins = m.groupValues[2].toIntOrNull() ?: 0
-                val totalSec = hours * 3600 + mins * 60
-                if (totalSec > 0) durations += totalSec
-            } else {
-                val value = m.groupValues[3].toIntOrNull()
-                val unit = m.groupValues[4]
-                if (value != null && value > 0) {
-                    durations += if (unit.contains("sec", ignoreCase = true)) value else value * 60
+            val minsOnly = m.groupValues[4].toIntOrNull()
+            val secsOnly = m.groupValues[7].toIntOrNull()
+            val totalSec = when {
+                hours != null -> {
+                    val mins = m.groupValues[2].toIntOrNull() ?: 0
+                    val secs = m.groupValues[3].toIntOrNull() ?: 0
+                    hours * 3600 + mins * 60 + secs
                 }
+                minsOnly != null -> {
+                    val secs = m.groupValues[6].toIntOrNull() ?: 0
+                    minsOnly * 60 + secs
+                }
+                secsOnly != null -> secsOnly
+                else -> 0
             }
+            if (totalSec > 0) durations += totalSec
             cleanStep = cleanStep.replace(m.value, "")
         }
         cleanStep = cleanStep.replace(Regex("""\s{2,}"""), " ").trim()
     } else {
         for (natMatch in NATURAL_TIMER_REGEX.findAll(cleanStep)) {
             val hours = natMatch.groupValues[1].toIntOrNull()
-            if (hours != null) {
-                val mins = natMatch.groupValues[2].toIntOrNull() ?: 0
-                val totalSec = hours * 3600 + mins * 60
-                if (totalSec > 0) durations += totalSec
-            } else {
-                val mins = natMatch.groupValues[3].toIntOrNull()
-                if (mins != null && mins > 0) {
-                    durations += mins * 60
+            val minsOnly = natMatch.groupValues[4].toIntOrNull()
+            val secsOnly = natMatch.groupValues[6].toIntOrNull()
+            val totalSec = when {
+                hours != null -> {
+                    val mins = natMatch.groupValues[2].toIntOrNull() ?: 0
+                    val secs = natMatch.groupValues[3].toIntOrNull() ?: 0
+                    hours * 3600 + mins * 60 + secs
                 }
+                minsOnly != null -> {
+                    val secs = natMatch.groupValues[5].toIntOrNull() ?: 0
+                    minsOnly * 60 + secs
+                }
+                secsOnly != null -> secsOnly
+                else -> 0
             }
+            if (totalSec > 0) durations += totalSec
         }
     }
 
@@ -805,6 +816,54 @@ fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
 }
 
 fun parseLLMRecipe(raw: String): Recipe? = parseLLMRecipeDetailed(raw)?.recipe
+
+fun diagnoseLLMRecipeFailure(raw: String): String? {
+    if (raw.isBlank()) return null
+    if (parseLLMRecipeDetailed(raw) != null) return null
+
+    val lines = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
+    if (lines.size < 3) {
+        return "Testo troppo corto: servono almeno titolo, lista ingredienti e passaggi."
+    }
+
+    var mode = "header"
+    var ingCount = 0
+    var stepCount = 0
+    for (i in 1 until lines.size) {
+        val line = lines[i]
+        val low = line.lowercase()
+        if (Regex("""^#*\s*\*?\*?ingredienti""").containsMatchIn(low)) {
+            mode = "ing"
+            continue
+        }
+        if (Regex("""^#*\s*\*?\*?(preparazione|procedimento|istruzioni|passaggi)""").containsMatchIn(low)) {
+            mode = "step"
+            continue
+        }
+        if (low.startsWith("porzioni:") || low.startsWith("tempo:") || low.startsWith("categoria:") ||
+            low.startsWith("tag:") || low.startsWith("tags:") ||
+            (low.startsWith("per ") && low.contains("min"))
+        ) {
+            continue
+        }
+        if (mode == "ing" || (Regex("""^[-*•]""").containsMatchIn(line) && mode != "step")) {
+            if (!isIngredientSubheader(line)) ingCount++
+        } else if (mode == "step" || Regex("""^\d+[.)]\s+""").containsMatchIn(line)) {
+            stepCount++
+        }
+    }
+
+    return when {
+        ingCount == 0 && stepCount == 0 ->
+            "Formato non riconosciuto: aggiungi le sezioni '## Ingredienti' (righe con '-') e '## Preparazione' (passi numerati '1.')."
+        ingCount == 0 ->
+            "Mancano gli ingredienti: aggiungi una sezione '## Ingredienti' con gli ingredienti preceduti da '-'."
+        stepCount == 0 ->
+            "Mancano i passaggi: aggiungi una sezione '## Preparazione' con i passi numerati (1., 2., …)."
+        else ->
+            "Impossibile riconoscere la ricetta. Verifica che titolo, ingredienti e preparazione siano separati."
+    }
+}
 
 fun toFogliaMarkdown(recipe: Recipe, includeNotes: Boolean = false): String {
     val sb = StringBuilder()
@@ -1056,19 +1115,21 @@ Porzioni: 2 | Tempo: 20 min | Categoria: Primi
 Tag: veloce, vegetariano
 
 ## Ingredienti
-- 200 g ingrediente principale
-- 1 cucchiaio altro ingrediente
+- 200 g Pasta
+- 100 ml Latte
+- 1 cucchiaio Olio extravergine d'oliva
 
 ## Preparazione
-1. Passaggio chiaro e diretto. [timer: 5 min]
+1. Passaggio chiaro e diretto (indica qui eventuali temperature o tagli, es. latte tiepido). [timer: 5 min]
 2. Passaggio successivo senza timer.
     """.trimIndent()
 
+    val stdIngRule = "Negli ingredienti usa sempre il nome standard dell'ingrediente base (es. 'Latte', non 'latte tiepido'; 'Burro', non 'burro freddo a cubetti') e descrivi temperatura, taglio o stato nei passaggi."
     val copyPasteNote = "Restituisci l'output in formato copia-incollabile, pronto da incollare direttamente nell'import di Foglia, senza blocchi di codice né testo extra."
     return if (isSystemMode) {
-        "Quando ti chiedo di formattare o esportare una ricetta per Foglia, rispondi SEMPRE e SOLO con questo formato markdown (Categoria: $cats; inserisci [timer: X min] alla fine di ogni passaggio con cottura o riposo; niente introduzioni né commenti finali). $copyPasteNote\n\n$schema"
+        "Quando ti chiedo di formattare o esportare una ricetta per Foglia, rispondi SEMPRE e SOLO con questo formato markdown (Categoria: $cats; inserisci [timer: X min] alla fine di ogni passaggio con cottura o riposo; niente introduzioni né commenti finali). $stdIngRule $copyPasteNote\n\n$schema"
     } else {
-        "Perfetto! Ora riscrivi la versione finale di questa ricetta usando ESATTAMENTE e SOLO questo formato compatibile con l'app Foglia (niente testo prima o dopo; Categoria: $cats; aggiungi [timer: X min] alla fine di ogni passaggio che richiede un timer). $copyPasteNote\n\n$schema"
+        "Perfetto! Ora riscrivi la versione finale di questa ricetta usando ESATTAMENTE e SOLO questo formato compatibile con l'app Foglia (niente testo prima o dopo; Categoria: $cats; aggiungi [timer: X min] alla fine di ogni passaggio che richiede un timer). $stdIngRule $copyPasteNote\n\n$schema"
     }
 }
 
@@ -1090,7 +1151,7 @@ fun buildAiRefinePrompt(
         appendLine("Adatta la seguente ricetta secondo questa richiesta:")
         appendLine(requestParts)
         appendLine()
-        appendLine("Rispondi SOLO con la ricetta aggiornata nello stesso formato markdown compatibile con Foglia (Categoria: $cats; mantieni [timer: X min] nei passaggi con cottura o riposo; niente introduzioni né commenti finali). Restituisci l'output in formato copia-incollabile, pronto da incollare direttamente nell'import di Foglia, senza blocchi di codice né testo extra:")
+        appendLine("Rispondi SOLO con la ricetta aggiornata nello stesso formato markdown compatibile con Foglia (Categoria: $cats; mantieni [timer: X min] nei passaggi con cottura o riposo; niente introduzioni né commenti finali). Negli ingredienti usa sempre il nome standard dell'ingrediente base (es. 'Latte', non 'latte tiepido'; 'Burro', non 'burro freddo a cubetti') e sposta preparazione o temperatura nei passaggi. Restituisci l'output in formato copia-incollabile, pronto da incollare direttamente nell'import di Foglia, senza blocchi di codice né testo extra:")
         appendLine()
         append(md)
     }
@@ -1165,19 +1226,19 @@ val LLM_PRESET_RISOTTO = """
 Porzioni: 2 | Tempo: 22 min | Categoria: Primi
 
 ## Ingredienti
-- 180 g riso Carnaroli
-- 700 ml brodo vegetale bollente
-- 1 scalogno tritato fine
-- 1 limone non trattato (succo e scorza)
-- 40 g Parmigiano Reggiano grattugiato
-- 30 g burro freddo a cubetti
-- 2 rametti timo fresco
+- 180 g Riso Carnaroli
+- 700 ml Brodo vegetale
+- 1 Scalogno
+- 1 Limone
+- 40 g Parmigiano Reggiano
+- 30 g Burro
+- 2 rametti Timo fresco
 
 ## Preparazione
-1. Fai appassire lo scalogno con metà del burro a fuoco dolce senza farlo colorire. [timer: 3 min]
+1. Fai appassire lo scalogno tritato fine con metà del burro a fuoco dolce senza farlo colorire. [timer: 3 min]
 2. Aggiungi il riso Carnaroli e tostalo mescolando finché i chicchi diventano traslucidi. [timer: 2 min]
-3. Versa il brodo vegetale un mestolo alla volta mantenendo il risotto sempre morbido. [timer: 14 min]
-4. A fuoco spento aggiungi succo di limone, scorza grattugiata, Parmigiano, il burro freddo rimasto e il timo fresco.
+3. Versa il brodo vegetale bollente un mestolo alla volta mantenendo il risotto sempre morbido. [timer: 14 min]
+4. A fuoco spento aggiungi succo e scorza grattugiata del limone, Parmigiano grattugiato, il burro freddo rimasto a cubetti e il timo fresco.
 5. Copri e lascia mantecare prima di servire. [timer: 2 min]
 """.trimIndent()
 

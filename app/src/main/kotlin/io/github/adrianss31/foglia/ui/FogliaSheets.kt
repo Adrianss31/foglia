@@ -82,6 +82,7 @@ import io.github.adrianss31.foglia.data.RECIPE_SOURCES
 import io.github.adrianss31.foglia.data.Recipe
 import io.github.adrianss31.foglia.data.buildAiRefinePrompt
 import io.github.adrianss31.foglia.data.buildPromptTemplate
+import io.github.adrianss31.foglia.data.diagnoseLLMRecipeFailure
 import io.github.adrianss31.foglia.data.formatIngredientQuantity
 import io.github.adrianss31.foglia.data.parseIngredientLine
 import io.github.adrianss31.foglia.data.parseLLMRecipeDetailed
@@ -272,6 +273,22 @@ fun ImportAiSheet(
                                     selected = effectiveCategory == cat,
                                     onClick = { importCategoryOverride = cat },
                                     label = { Text(cat) }
+                                )
+                            }
+                        }
+                    } else if (rawText.isNotBlank()) {
+                        val failureReason = remember(rawText) { diagnoseLLMRecipeFailure(rawText) }
+                        if (failureReason != null) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.tertiaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = failureReason,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.padding(14.dp)
                                 )
                             }
                         }

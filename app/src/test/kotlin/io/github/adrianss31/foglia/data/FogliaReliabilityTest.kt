@@ -441,4 +441,78 @@ class FogliaReliabilityTest {
         assertNotNull(r3)
         assertEquals(2, r3!!.baseServings)
     }
+
+    // --- Issue #39: AI prompt instructs standard ingredient names & preset follows it ---
+
+    @Test
+    fun aiPromptsAndPreset_useStandardIngredientNames() {
+        val sys = buildPromptTemplate(isSystemMode = true).lowercase()
+        val end = buildPromptTemplate(isSystemMode = false).lowercase()
+        val refine = buildAiRefinePrompt(INITIAL_RECIPES.first(), AiRefinePreset.LIGHTER).lowercase()
+
+        assertTrue(sys.contains("nome standard") && sys.contains("latte tiepido"))
+        assertTrue(end.contains("nome standard") && end.contains("latte tiepido"))
+        assertTrue(refine.contains("nome standard") && refine.contains("latte tiepido"))
+
+        val preset = parseLLMRecipe(LLM_PRESET_RISOTTO)
+        assertNotNull(preset)
+        val ingNames = preset!!.ingredients.map { it.name.lowercase() }
+        assertTrue(ingNames.contains("burro"))
+        assertTrue(ingNames.contains("limone"))
+        assertFalse(ingNames.any { it.contains("tritato") || it.contains("grattugiato") || it.contains("cubetti") })
+    }
+
+    // --- Issue #40: Natural seconds & mixed hours+seconds in step timer parser ---
+
+    @Test
+    fun parseStepLine_parsesNaturalSecondsAndHoursWithSeconds() {
+        val sec45 = parseStepLine("1. Cuoci a fuoco vivo per 45 secondi.", emptyList())
+        assertEquals(45, sec45.durationSec)
+
+        val secShort = parseStepLine("2. Tosta 30 sec mescolando.", emptyList())
+        assertEquals(30, secShort.durationSec)
+
+        val hourAndSec = parseStepLine("3. Lascia riposare 1 ora e 30 secondi.", emptyList())
+        assertEquals(3630, hourAndSec.durationSec)
+
+        val bracketSec = parseStepLine("4. Frulla energicamente. [timer: 45 sec]", emptyList())
+        assertEquals(45, bracketSec.durationSec)
+    }
+
+    // --- Issue #41: Backup recipe validation ---
+
+    @Test
+    fun parseValidatedBackupDetailed_filtersMalformedRecipesWithReasons() {
+        val backup = FogliaBackup(
+            recipes = listOf(
+                Recipe(id = "ok1", title = "Carbonara", baseServings = 2),
+                Recipe(id = "bad1", title = "", baseServings = 2),
+                Recipe(id = "bad2", title = "Zero Porzioni", baseServings = 0)
+            )
+        )
+        val parsed = AtomicJsonStorage.parseValidatedBackupDetailed(json.encodeToString(backup), json)
+        assertNotNull(parsed)
+        assertEquals(listOf("ok1"), parsed!!.validRecipes.map { it.id })
+        assertEquals(2, parsed.invalidReasons.size)
+    }
+
+    // --- Issue #43: Import AI failure diagnosis ---
+
+    @Test
+    fun diagnoseLLMRecipeFailure_distinguishesShortTextMissingIngredientsAndMissingSteps() {
+        assertNull(diagnoseLLMRecipeFailure(""))
+        assertNull(diagnoseLLMRecipeFailure(LLM_PRESET_RISOTTO))
+
+        val tooShort = diagnoseLLMRecipeFailure("# Solo titolo\nUna riga")
+        assertNotNull(tooShort)
+        assertTrue(tooShort!!.lowercase().contains("troppo corto"))
+
+        val noIng = diagnoseLLMRecipeFailure("# Pasta\n## Preparazione\n1. Cuoci la pasta.\n2. Servi.")
+        assertNotNull(noIng)
+        assertTrue(noIng!!.lowercase().contains("ingredienti"))
+
+        val noSteps = diagnoseLLMRecipeFailure("# Pasta\n## Ingredienti\n- 200 g pasta\n- q.b. sale")
+        assertNotNull(noSteps)
+        assertTrue(noSteps!!.lowercase().contains("passaggi"))
+    }
 }

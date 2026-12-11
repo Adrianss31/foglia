@@ -37,7 +37,8 @@ data class SnackbarEvent(
 )
 
 data class PendingBackupImport(
-    val recipes: List<Recipe>
+    val recipes: List<Recipe>,
+    val invalidReasons: List<String> = emptyList()
 )
 
 data class TimerDeepLink(
@@ -124,7 +125,7 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
             _storageError.value = result.loadError
             _recipesLoaded.value = true
             if (result.recoveredFromBackup) {
-                showSnackbar("Libreria recuperata dal backup automatico")
+                showSnackbar("Libreria recuperata dalla copia di sicurezza (.bak): verifica eventuali modifiche recenti")
             }
             if (result.loadError == null) {
                 val activeRefs = result.recipes.mapNotNull { it.photo }.toSet()
@@ -402,10 +403,13 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
                 val next = _recipes.value.map {
                     if (it.id == recipeId) it.copy(photo = savedPath) else it
                 }
-                persistRecipes(next)
-                val activeRefs = next.mapNotNull { it.photo }.toSet()
-                repo.deleteManagedPhotoIfUnused(oldPhoto, activeRefs)
-                showSnackbar("Foto aggiornata")
+                persistRecipes(next) {
+                    val activeRefs = _recipes.value.mapNotNull { it.photo }.toSet()
+                    viewModelScope.launch {
+                        repo.deleteManagedPhotoIfUnused(oldPhoto, activeRefs)
+                    }
+                    showSnackbar("Foto aggiornata")
+                }
             } else {
                 showSnackbar("Impossibile caricare la foto")
             }
@@ -417,12 +421,13 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         val next = _recipes.value.map {
             if (it.id == recipeId) it.copy(photo = null) else it
         }
-        persistRecipes(next)
-        val activeRefs = next.mapNotNull { it.photo }.toSet()
-        viewModelScope.launch {
-            repo.deleteManagedPhotoIfUnused(oldPhoto, activeRefs)
+        persistRecipes(next) {
+            val activeRefs = _recipes.value.mapNotNull { it.photo }.toSet()
+            viewModelScope.launch {
+                repo.deleteManagedPhotoIfUnused(oldPhoto, activeRefs)
+            }
+            showSnackbar("Foto rimossa")
         }
-        showSnackbar("Foto rimossa")
     }
 
     fun adjustServings(recipe: Recipe, delta: Int) {
@@ -541,12 +546,19 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     fun exportBackupJson(): String = repo.exportBackupJson(_recipes.value)
 
     fun prepareBackupImport(raw: String) {
-        val parsed = repo.parseBackupJson(raw)
-        if (parsed != null) {
-            _pendingBackupImport.value = PendingBackupImport(recipes = parsed)
-        } else {
+        val parsed = repo.parseBackupJsonDetailed(raw)
+        if (parsed == null) {
             showSnackbar("File non riconosciuto come backup Foglia valido")
+            return
         }
+        if (parsed.validRecipes.isEmpty() && parsed.invalidReasons.isNotEmpty()) {
+            showSnackbar("Backup rifiutato: nessuna ricetta valida (${parsed.invalidReasons.first()})")
+            return
+        }
+        _pendingBackupImport.value = PendingBackupImport(
+            recipes = parsed.validRecipes,
+            invalidReasons = parsed.invalidReasons
+        )
     }
 
     fun cancelPendingBackupImport() {
@@ -562,16 +574,22 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
             BackupImportMode.MERGE -> mergeBackupRecipes(previousList, pending.recipes)
         }
         _storageError.value = null
-        persistRecipes(nextList)
         val addedCount = (nextList.size - previousList.size).coerceAtLeast(0)
+        val skippedDuplicates = (pending.recipes.size - addedCount).coerceAtLeast(0)
         val message = when (mode) {
             BackupImportMode.REPLACE -> "Backup ripristinato (${nextList.size} ricette)"
-            BackupImportMode.MERGE -> "Backup unito (+$addedCount nuove ricette)"
+            BackupImportMode.MERGE -> if (skippedDuplicates > 0) {
+                "Backup unito (+$addedCount nuove, $skippedDuplicates già presenti saltate)"
+            } else {
+                "Backup unito (+$addedCount nuove ricette)"
+            }
         }
-        showSnackbar(
-            msg = message,
-            actionLabel = "Annulla",
-            onAction = { persistRecipes(previousList) }
-        )
+        persistRecipes(nextList) {
+            showSnackbar(
+                msg = message,
+                actionLabel = "Annulla",
+                onAction = { persistRecipes(previousList) }
+            )
+        }
     }
 }

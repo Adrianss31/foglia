@@ -718,16 +718,29 @@ fun FogliaApp(
         val newRecipesCount = remember(backupToConfirm, existingIds) {
             backupToConfirm.recipes.count { it.id !in existingIds }
         }
+        val duplicateTitles = remember(backupToConfirm, existingIds) {
+            backupToConfirm.recipes.filter { it.id in existingIds }.map { it.title }
+        }
         AlertDialog(
             onDismissRequest = { viewModel.cancelPendingBackupImport() },
             title = { Text("Ripristinare il backup?") },
             text = {
-                Text(
-                    "Il file contiene ${backupToConfirm.recipes.size} ricette. " +
-                        "Nella tua libreria attuale ce ne sono ${recipes.size}.\n\n" +
-                        "• Unisci aggiunge solo le $newRecipesCount ricette non ancora presenti.\n" +
-                        "• Sostituisci rimpiazza l'intera libreria attuale."
-                )
+                val summary = buildString {
+                    append("Il file contiene ${backupToConfirm.recipes.size} ricette valide. ")
+                    append("Nella tua libreria attuale ce ne sono ${recipes.size}.\n\n")
+                    append("• Unisci aggiunge solo le $newRecipesCount ricette non ancora presenti")
+                    if (duplicateTitles.isNotEmpty()) {
+                        val preview = duplicateTitles.take(3).joinToString(", ")
+                        val extra = if (duplicateTitles.size > 3) " (+${duplicateTitles.size - 3})" else ""
+                        append(" (mantiene le tue ${duplicateTitles.size} già presenti: $preview$extra)")
+                    }
+                    append(".\n• Sostituisci rimpiazza l'intera libreria attuale.")
+                    if (backupToConfirm.invalidReasons.isNotEmpty()) {
+                        val previewInv = backupToConfirm.invalidReasons.take(2).joinToString(", ")
+                        append("\n\nScartate perché non valide (${backupToConfirm.invalidReasons.size}): $previewInv")
+                    }
+                }
+                Text(summary)
             },
             confirmButton = {
                 Button(onClick = { viewModel.confirmBackupImport(BackupImportMode.MERGE) }) {

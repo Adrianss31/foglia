@@ -23,6 +23,11 @@ data class RecipesLoadResult(
     val loadError: String? = null
 )
 
+data class ValidatedBackupParseResult(
+    val validRecipes: List<Recipe>,
+    val invalidReasons: List<String> = emptyList()
+)
+
 /**
  * Pure JVM helper for atomic JSON persistence with `.bak` recovery.
  * Kept independent of Android [Context] so it can be thoroughly unit-tested.
@@ -33,7 +38,12 @@ internal object AtomicJsonStorage {
     fun tempFileFor(target: File): File = File(target.parentFile, "${target.name}.tmp")
 
     @Throws(IOException::class)
-    fun writeAtomically(target: File, content: String, keepBackup: Boolean = true) {
+    fun writeAtomically(
+        target: File,
+        content: String,
+        keepBackup: Boolean = true,
+        onBackupError: (String, Throwable) -> Unit = { _, _ -> }
+    ) {
         val parent = target.parentFile
         if (parent != null && !parent.exists()) {
             parent.mkdirs()
@@ -56,6 +66,9 @@ internal object AtomicJsonStorage {
                     bakTmp.copyTo(bak, overwrite = true)
                     bakTmp.delete()
                 }
+            }.onFailure { err ->
+                runCatching { bakTmp.delete() }
+                onBackupError("Failed to update .bak backup for ${target.name} (backup may be stale)", err)
             }
         }
 
@@ -139,7 +152,7 @@ internal object AtomicJsonStorage {
         )
     }
 
-    fun parseValidatedBackupJson(raw: String, json: Json): List<Recipe>? {
+    fun parseValidatedBackupDetailed(raw: String, json: Json): ValidatedBackupParseResult? {
         return runCatching {
             val backup = json.decodeFromString<FogliaBackup>(raw)
             if (!backup.app.equals(FogliaBackup.APP_NAME, ignoreCase = true)) {
@@ -148,8 +161,25 @@ internal object AtomicJsonStorage {
             if (backup.version !in 1..FogliaBackup.CURRENT_VERSION) {
                 return null
             }
-            backup.recipes
+            val valid = mutableListOf<Recipe>()
+            val invalidReasons = mutableListOf<String>()
+            backup.recipes.forEachIndexed { idx, r ->
+                val label = r.title.trim().ifEmpty { "Ricetta #${idx + 1}" }
+                when {
+                    r.id.isBlank() -> invalidReasons += "$label (ID mancante)"
+                    r.title.isBlank() -> invalidReasons += "$label (titolo vuoto)"
+                    r.baseServings <= 0 -> invalidReasons += "$label (porzioni non valide: ${r.baseServings})"
+                    else -> valid += r
+                }
+            }
+            ValidatedBackupParseResult(validRecipes = valid, invalidReasons = invalidReasons)
         }.getOrNull()
+    }
+
+    fun parseValidatedBackupJson(raw: String, json: Json): List<Recipe>? {
+        val parsed = parseValidatedBackupDetailed(raw, json) ?: return null
+        if (parsed.validRecipes.isEmpty() && parsed.invalidReasons.isNotEmpty()) return null
+        return parsed.validRecipes
     }
 }
 
@@ -191,7 +221,12 @@ class FogliaRepository(private val context: Context) {
 
     suspend fun saveRecipes(recipes: List<Recipe>): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            AtomicJsonStorage.writeAtomically(storageFile, json.encodeToString(recipes), keepBackup = true)
+            AtomicJsonStorage.writeAtomically(
+                storageFile,
+                json.encodeToString(recipes),
+                keepBackup = true,
+                onBackupError = ::logError
+            )
         }.onFailure { logError("Failed to save recipes", it) }
     }
 
@@ -296,6 +331,10 @@ class FogliaRepository(private val context: Context) {
 
     fun exportBackupJson(recipes: List<Recipe>): String {
         return json.encodeToString(FogliaBackup(recipes = recipes))
+    }
+
+    fun parseBackupJsonDetailed(raw: String): ValidatedBackupParseResult? {
+        return AtomicJsonStorage.parseValidatedBackupDetailed(raw, json)
     }
 
     fun parseBackupJson(raw: String): List<Recipe>? {
