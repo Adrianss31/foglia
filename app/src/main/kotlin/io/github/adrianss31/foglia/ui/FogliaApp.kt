@@ -94,6 +94,7 @@ fun FogliaApp(
     val servingsMap by viewModel.servingsMap.collectAsState()
     val checkedMap by viewModel.checkedIngs.collectAsState()
     val shoppingItems by viewModel.shoppingItems.collectAsState()
+    val shoppingAisleOverrides by viewModel.shoppingAisleOverrides.collectAsState()
     val gridMode by viewModel.libraryGridMode.collectAsState()
     val sortOrder by viewModel.librarySortOrder.collectAsState()
     val repeatTimerAlert by viewModel.repeatExpiredTimerAlert.collectAsState()
@@ -473,10 +474,12 @@ fun FogliaApp(
 
                     AppScreen.SHOPPING -> ShoppingListScreen(
                         items = shoppingItems,
+                        aisleOverrides = shoppingAisleOverrides,
                         contentPadding = innerPadding,
                         onAddManualItem = viewModel::addManualShoppingItem,
                         onToggleItem = viewModel::toggleShoppingItem,
                         onRemoveItem = viewModel::removeShoppingItem,
+                        onChangeItemAisle = viewModel::setShoppingAisleOverride,
                         onClearChecked = viewModel::clearCheckedShoppingItems,
                         onClearAll = viewModel::clearAllShoppingItems,
                         onShareList = {

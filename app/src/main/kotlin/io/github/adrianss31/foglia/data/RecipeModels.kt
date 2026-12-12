@@ -120,6 +120,7 @@ data class ShoppingItem(
     val recipeTitle: String? = null
 )
 
+@Serializable
 enum class ShoppingAisle(val label: String) {
     ORTOFRUTTA("Ortofrutta"),
     LATTICINI("Latticini & Uova"),
@@ -164,7 +165,8 @@ data class FogliaUserPrefs(
     val checkedIngs: Map<String, Set<Int>> = emptyMap(),
     val libraryGridMode: Boolean = false,
     val librarySortOrder: LibrarySortOrder = LibrarySortOrder.RECENT,
-    val repeatExpiredTimerAlert: Boolean = true
+    val repeatExpiredTimerAlert: Boolean = true,
+    val shoppingAisleOverrides: Map<String, ShoppingAisle> = emptyMap()
 )
 
 data class ParsedRecipeResult(
@@ -1032,11 +1034,15 @@ fun mergeShoppingItems(existing: List<ShoppingItem>, incoming: List<ShoppingItem
                 family,
                 prevCanon.ifBlank { incomingCanon }
             )
+            val addedPositiveQuantity = (incAmt != null && incAmt > 0.0) || (incMax != null && incMax > 0.0)
+            // Keep checked=true if an already-bought item receives no additional quantity (e.g. q.b. duplicate);
+            // otherwise uncheck it because more quantity is needed (caller signals this explicitly via snackbar).
+            val nextChecked = if (prev.checked && !addedPositiveQuantity) true else false
             result[idx] = prev.copy(
                 amount = finalAmount,
                 maxAmount = finalMax,
                 unit = finalUnit,
-                checked = false
+                checked = nextChecked
             )
         } else {
             val family = unitMergeFamily(incomingCanon)
@@ -1076,9 +1082,30 @@ fun parseManualShoppingItem(rawText: String, nowMs: Long = System.currentTimeMil
     )
 }
 
+fun findReopenedCheckedShoppingItems(
+    existing: List<ShoppingItem>,
+    merged: List<ShoppingItem>
+): List<String> {
+    val previouslyCheckedIds = existing.filter { it.checked }.mapTo(HashSet()) { it.id }
+    if (previouslyCheckedIds.isEmpty()) return emptyList()
+    return merged.filter { it.id in previouslyCheckedIds && !it.checked }.map { it.name }
+}
+
+fun normalizeAisleOverrideKey(name: String): String = name.trim().lowercase()
+
+fun resolveShoppingAisle(
+    name: String,
+    overrides: Map<String, ShoppingAisle> = emptyMap()
+): ShoppingAisle {
+    val key = normalizeAisleOverrideKey(name)
+    return overrides[key] ?: inferShoppingAisle(name)
+}
+
 fun inferShoppingAisle(name: String): ShoppingAisle {
     val low = name.lowercase()
     return when {
+        // Explicit pantry exceptions that contain produce/dairy root words
+        Regex("""passat|pelat|concentrat[oa]?\s+di\s+pomodor|polpa\s+di\s+pomodor|latte\s+di\s+(?:cocco|soia|mandorl|avena|riso)""").containsMatchIn(low) -> ShoppingAisle.DISPENSA
         Regex("""limon|cipoll|scalogn|aglio|zenzero|pomodor|zucchin|carot|patat|insalat|spinac|basilic|timo|rosmarin|prezzemol|sedan|peperon|melanzan|fung|broccoli|cavol|mela|banana|aranci|fragol|avocado|rucola|porr|zucca|piselli|fagiolin""").containsMatchIn(low) -> ShoppingAisle.ORTOFRUTTA
         Regex("""latte|burro|parmigian|pecorin|mozzarell|mascarpon|ricott|formagg|yogurt|panna|uov|tuorl|album|scamorz|gorgonzol|stracchin|philadelphia|grana""").containsMatchIn(low) -> ShoppingAisle.LATTICINI
         Regex("""pollo|salmon|carne|pesce|bistecc|tacchin|manzo|maiale|orata|branzin|tonno|gamber|prosciutt|pancett|guancial|speck|salsicc|macinat|filett|bresaol|merluzz""").containsMatchIn(low) -> ShoppingAisle.CARNE_PESCE
@@ -1120,16 +1147,18 @@ Tag: veloce, vegetariano
 - 1 cucchiaio Olio extravergine d'oliva
 
 ## Preparazione
-1. Passaggio chiaro e diretto (indica qui eventuali temperature o tagli, es. latte tiepido). [timer: 5 min]
-2. Passaggio successivo senza timer.
+1. Passaggio chiaro e diretto (indica qui eventuali temperature o tagli, es. latte tiepido). [timer: 45 sec]
+2. Cottura principale. [timer: 5 min]
+3. Eventuale riposo lungo. [timer: 1 ora e 30 min]
     """.trimIndent()
 
+    val timerRule = "Usa l'unità più naturale per i timer in secondi, minuti o ore (es. [timer: 45 sec], [timer: 5 min], [timer: 1 ora e 30 min])."
     val stdIngRule = "Negli ingredienti usa sempre il nome standard dell'ingrediente base (es. 'Latte', non 'latte tiepido'; 'Burro', non 'burro freddo a cubetti') e descrivi temperatura, taglio o stato nei passaggi."
     val copyPasteNote = "Restituisci l'output in formato copia-incollabile, pronto da incollare direttamente nell'import di Foglia, senza blocchi di codice né testo extra."
     return if (isSystemMode) {
-        "Quando ti chiedo di formattare o esportare una ricetta per Foglia, rispondi SEMPRE e SOLO con questo formato markdown (Categoria: $cats; inserisci [timer: X min] alla fine di ogni passaggio con cottura o riposo; niente introduzioni né commenti finali). $stdIngRule $copyPasteNote\n\n$schema"
+        "Quando ti chiedo di formattare o esportare una ricetta per Foglia, rispondi SEMPRE e SOLO con questo formato markdown (Categoria: $cats; inserisci un [timer: ...] alla fine di ogni passaggio con cottura o riposo; niente introduzioni né commenti finali). $timerRule $stdIngRule $copyPasteNote\n\n$schema"
     } else {
-        "Perfetto! Ora riscrivi la versione finale di questa ricetta usando ESATTAMENTE e SOLO questo formato compatibile con l'app Foglia (niente testo prima o dopo; Categoria: $cats; aggiungi [timer: X min] alla fine di ogni passaggio che richiede un timer). $stdIngRule $copyPasteNote\n\n$schema"
+        "Perfetto! Ora riscrivi la versione finale di questa ricetta usando ESATTAMENTE e SOLO questo formato compatibile con l'app Foglia (niente testo prima o dopo; Categoria: $cats; aggiungi un [timer: ...] alla fine di ogni passaggio che richiede un timer). $timerRule $stdIngRule $copyPasteNote\n\n$schema"
     }
 }
 
@@ -1151,7 +1180,7 @@ fun buildAiRefinePrompt(
         appendLine("Adatta la seguente ricetta secondo questa richiesta:")
         appendLine(requestParts)
         appendLine()
-        appendLine("Rispondi SOLO con la ricetta aggiornata nello stesso formato markdown compatibile con Foglia (Categoria: $cats; mantieni [timer: X min] nei passaggi con cottura o riposo; niente introduzioni né commenti finali). Negli ingredienti usa sempre il nome standard dell'ingrediente base (es. 'Latte', non 'latte tiepido'; 'Burro', non 'burro freddo a cubetti') e sposta preparazione o temperatura nei passaggi. Restituisci l'output in formato copia-incollabile, pronto da incollare direttamente nell'import di Foglia, senza blocchi di codice né testo extra:")
+        appendLine("Rispondi SOLO con la ricetta aggiornata nello stesso formato markdown compatibile con Foglia (Categoria: $cats; mantieni i [timer: ...] nei passaggi con cottura o riposo usando l'unità più naturale tra secondi, minuti e ore, es. [timer: 45 sec], [timer: 5 min], [timer: 1 ora e 30 min]; niente introduzioni né commenti finali). Negli ingredienti usa sempre il nome standard dell'ingrediente base (es. 'Latte', non 'latte tiepido'; 'Burro', non 'burro freddo a cubetti') e sposta preparazione o temperatura nei passaggi. Restituisci l'output in formato copia-incollabile, pronto da incollare direttamente nell'import di Foglia, senza blocchi di codice né testo extra:")
         appendLine()
         append(md)
     }

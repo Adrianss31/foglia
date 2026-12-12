@@ -1,6 +1,7 @@
 package io.github.adrianss31.foglia.data
 
 import io.github.adrianss31.foglia.timer.TimerManager
+import io.github.adrianss31.foglia.timer.TimerService
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -514,5 +515,66 @@ class FogliaReliabilityTest {
         val noSteps = diagnoseLLMRecipeFailure("# Pasta\n## Ingredienti\n- 200 g pasta\n- q.b. sale")
         assertNotNull(noSteps)
         assertTrue(noSteps!!.lowercase().contains("passaggi"))
+    }
+
+    // --- Issue #45 & #46: Shopping aisle exceptions & manual override resolution ---
+
+    @Test
+    fun shoppingAisle_handlesExceptionsAndOverridesCleanly() {
+        assertEquals(ShoppingAisle.DISPENSA, inferShoppingAisle("Passata di pomodoro"))
+        assertEquals(ShoppingAisle.DISPENSA, inferShoppingAisle("Pomodori pelati"))
+        assertEquals(ShoppingAisle.DISPENSA, inferShoppingAisle("Latte di cocco"))
+        assertEquals(ShoppingAisle.ORTOFRUTTA, inferShoppingAisle("Pomodori"))
+        assertEquals(ShoppingAisle.LATTICINI, inferShoppingAisle("Latte"))
+        assertEquals(ShoppingAisle.ORTOFRUTTA, inferShoppingAisle("Fagiolini"))
+        assertEquals(ShoppingAisle.LATTICINI, inferShoppingAisle("Parmigiano Reggiano"))
+        assertEquals(ShoppingAisle.CARNE_PESCE, inferShoppingAisle("Salmone fresco"))
+        assertEquals(ShoppingAisle.DISPENSA, inferShoppingAisle("Riso Carnaroli"))
+
+        val overrides = mapOf(normalizeAisleOverrideKey("Latte") to ShoppingAisle.DISPENSA)
+        assertEquals(ShoppingAisle.DISPENSA, resolveShoppingAisle("  latte ", overrides))
+        assertEquals(ShoppingAisle.ORTOFRUTTA, resolveShoppingAisle("Pomodori", overrides))
+    }
+
+    // --- Issue #48: Checked shopping item merge behavior & reopened detection ---
+
+    @Test
+    fun mergeShoppingItems_keepsCheckedWhenNoQuantityAddedAndFlagsReopenedWhenIncreased() {
+        val checkedQb = listOf(ShoppingItem(id = "1", name = "Sale", unit = "q.b.", checked = true))
+        val mergedQb = mergeShoppingItems(checkedQb, listOf(ShoppingItem(id = "2", name = "sale", unit = "q.b.")))
+        assertTrue(mergedQb.first().checked)
+        assertTrue(findReopenedCheckedShoppingItems(checkedQb, mergedQb).isEmpty())
+
+        val checkedMilk = listOf(ShoppingItem(id = "3", name = "Latte", amount = 200.0, unit = "ml", checked = true))
+        val mergedMilk = mergeShoppingItems(checkedMilk, listOf(ShoppingItem(id = "4", name = "latte", amount = 300.0, unit = "ml")))
+        assertFalse(mergedMilk.first().checked)
+        assertEquals(500.0, mergedMilk.first().amount!!, 0.01)
+        assertEquals(listOf("Latte"), findReopenedCheckedShoppingItems(checkedMilk, mergedMilk))
+    }
+
+    // --- Issue #49: Ongoing timer notification prefers running timer over paused timer ---
+
+    @Test
+    fun selectPrimaryOngoingTimer_prefersRunningOverShorterPausedTimer() {
+        val activeLong = ActiveTimer(id = "run1", label = "Forno", totalSec = 600, remainingSec = 600, running = true)
+        val pausedShort = ActiveTimer(id = "pause1", label = "Sugo", totalSec = 120, remainingSec = 30, running = false)
+
+        assertEquals("run1", TimerService.selectPrimaryOngoingTimer(listOf(pausedShort, activeLong))?.id)
+        assertEquals("pause1", TimerService.selectPrimaryOngoingTimer(listOf(pausedShort))?.id)
+    }
+
+    // --- Issue #50: AI prompts include seconds, minutes, and hours timer examples ---
+
+    @Test
+    fun aiPrompts_includeSecondsMinutesAndHoursTimerExamples() {
+        val prompts = listOf(
+            buildPromptTemplate(isSystemMode = true),
+            buildPromptTemplate(isSystemMode = false),
+            buildAiRefinePrompt(INITIAL_RECIPES.first(), AiRefinePreset.FASTER)
+        )
+        prompts.forEach { p ->
+            assertTrue(p.contains("[timer: 45 sec]"))
+            assertTrue(p.contains("[timer: 1 ora e 30 min]"))
+        }
     }
 }

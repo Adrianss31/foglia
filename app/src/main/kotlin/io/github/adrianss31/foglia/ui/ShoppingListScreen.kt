@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,12 +32,16 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.ShoppingCart
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -55,6 +60,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -62,18 +70,23 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.adrianss31.foglia.data.Ingredient
+import io.github.adrianss31.foglia.data.ShoppingAisle
 import io.github.adrianss31.foglia.data.ShoppingGroupMode
 import io.github.adrianss31.foglia.data.ShoppingItem
 import io.github.adrianss31.foglia.data.formatIngredientQuantity
 import io.github.adrianss31.foglia.data.inferShoppingAisle
+import io.github.adrianss31.foglia.data.normalizeAisleOverrideKey
+import io.github.adrianss31.foglia.data.resolveShoppingAisle
 
 @Composable
 fun ShoppingListScreen(
     items: List<ShoppingItem>,
+    aisleOverrides: Map<String, ShoppingAisle> = emptyMap(),
     contentPadding: PaddingValues,
     onAddManualItem: (String) -> Unit,
     onToggleItem: (String) -> Unit,
     onRemoveItem: (String) -> Unit,
+    onChangeItemAisle: (String, ShoppingAisle?) -> Unit = { _, _ -> },
     onClearChecked: () -> Unit,
     onClearAll: () -> Unit,
     onShareList: () -> Unit
@@ -240,13 +253,16 @@ fun ShoppingListScreen(
                         items(unchecked, key = { it.id }) { item ->
                             ShoppingItemRow(
                                 item = item,
+                                currentAisle = resolveShoppingAisle(item.name, aisleOverrides),
+                                hasAisleOverride = normalizeAisleOverrideKey(item.name) in aisleOverrides,
                                 onToggle = { onToggleItem(item.id) },
+                                onChangeAisle = { aisle -> onChangeItemAisle(item.name, aisle) },
                                 onRemove = { onRemoveItem(item.id) }
                             )
                         }
                     }
                     ShoppingGroupMode.AISLE -> {
-                        val grouped = unchecked.groupBy { inferShoppingAisle(it.name) }
+                        val grouped = unchecked.groupBy { resolveShoppingAisle(it.name, aisleOverrides) }
                             .toList()
                             .sortedBy { it.first.ordinal }
                         grouped.forEach { (aisle, aisleItems) ->
@@ -261,7 +277,10 @@ fun ShoppingListScreen(
                             items(aisleItems, key = { it.id }) { item ->
                                 ShoppingItemRow(
                                     item = item,
+                                    currentAisle = aisle,
+                                    hasAisleOverride = normalizeAisleOverrideKey(item.name) in aisleOverrides,
                                     onToggle = { onToggleItem(item.id) },
+                                    onChangeAisle = { nextAisle -> onChangeItemAisle(item.name, nextAisle) },
                                     onRemove = { onRemoveItem(item.id) }
                                 )
                             }
@@ -281,7 +300,10 @@ fun ShoppingListScreen(
                             items(groupItems, key = { it.id }) { item ->
                                 ShoppingItemRow(
                                     item = item,
+                                    currentAisle = resolveShoppingAisle(item.name, aisleOverrides),
+                                    hasAisleOverride = normalizeAisleOverrideKey(item.name) in aisleOverrides,
                                     onToggle = { onToggleItem(item.id) },
+                                    onChangeAisle = { nextAisle -> onChangeItemAisle(item.name, nextAisle) },
                                     onRemove = { onRemoveItem(item.id) }
                                 )
                             }
@@ -337,13 +359,18 @@ fun ShoppingListScreen(
 @Composable
 private fun ShoppingItemRow(
     item: ShoppingItem,
+    currentAisle: ShoppingAisle = inferShoppingAisle(item.name),
+    hasAisleOverride: Boolean = false,
     onToggle: () -> Unit,
+    onChangeAisle: ((ShoppingAisle?) -> Unit)? = null,
     onRemove: () -> Unit
 ) {
+    var showAisleMenu by remember { mutableStateOf(false) }
     val qty = formatIngredientQuantity(
         Ingredient(amount = item.amount, unit = item.unit, name = item.name, maxAmount = item.maxAmount),
         1.0
     )
+    val a11yLabel = if (qty.isNotBlank()) "$qty ${item.name}" else item.name
     Surface(
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -355,7 +382,12 @@ private fun ShoppingItemRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onToggle)
+                .semantics { contentDescription = a11yLabel }
+                .toggleable(
+                    value = item.checked,
+                    role = Role.Checkbox,
+                    onValueChange = { onToggle() }
+                )
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -409,13 +441,58 @@ private fun ShoppingItemRow(
                     )
                 }
             }
+            if (onChangeAisle != null && !item.checked) {
+                Box {
+                    IconButton(
+                        onClick = { showAisleMenu = true },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.MoreVert,
+                            contentDescription = "Cambia corsia per ${item.name}",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showAisleMenu,
+                        onDismissRequest = { showAisleMenu = false }
+                    ) {
+                        ShoppingAisle.entries.forEach { aisle ->
+                            DropdownMenuItem(
+                                text = { Text(aisle.label) },
+                                trailingIcon = {
+                                    if (aisle == currentAisle) {
+                                        Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    }
+                                },
+                                onClick = {
+                                    showAisleMenu = false
+                                    onChangeAisle(aisle)
+                                }
+                            )
+                        }
+                        if (hasAisleOverride) {
+                            HorizontalDivider()
+                            val autoAisle = inferShoppingAisle(item.name)
+                            DropdownMenuItem(
+                                text = { Text("Automatica (${autoAisle.label})") },
+                                onClick = {
+                                    showAisleMenu = false
+                                    onChangeAisle(null)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
             IconButton(
                 onClick = onRemove,
                 modifier = Modifier.size(36.dp)
             ) {
                 Icon(
                     Icons.Rounded.Close,
-                    contentDescription = "Rimuovi",
+                    contentDescription = "Rimuovi ${item.name}",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp)
                 )

@@ -11,11 +11,14 @@ import io.github.adrianss31.foglia.data.FogliaUserPrefs
 import io.github.adrianss31.foglia.data.INITIAL_RECIPES
 import io.github.adrianss31.foglia.data.LibrarySortOrder
 import io.github.adrianss31.foglia.data.Recipe
+import io.github.adrianss31.foglia.data.ShoppingAisle
 import io.github.adrianss31.foglia.data.ShoppingItem
 import io.github.adrianss31.foglia.data.createRecipeCopy
+import io.github.adrianss31.foglia.data.findReopenedCheckedShoppingItems
 import io.github.adrianss31.foglia.data.formatDurationShort
 import io.github.adrianss31.foglia.data.mergeBackupRecipes
 import io.github.adrianss31.foglia.data.mergeShoppingItems
+import io.github.adrianss31.foglia.data.normalizeAisleOverrideKey
 import io.github.adrianss31.foglia.data.parseManualShoppingItem
 import io.github.adrianss31.foglia.data.updatedServingsAfterRecipeEdit
 import io.github.adrianss31.foglia.timer.TimerManager
@@ -75,6 +78,9 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     private val _repeatExpiredTimerAlert = MutableStateFlow(true)
     val repeatExpiredTimerAlert: StateFlow<Boolean> = _repeatExpiredTimerAlert.asStateFlow()
 
+    private val _shoppingAisleOverrides = MutableStateFlow<Map<String, ShoppingAisle>>(emptyMap())
+    val shoppingAisleOverrides: StateFlow<Map<String, ShoppingAisle>> = _shoppingAisleOverrides.asStateFlow()
+
     private val _shoppingItems = MutableStateFlow<List<ShoppingItem>>(emptyList())
     val shoppingItems: StateFlow<List<ShoppingItem>> = _shoppingItems.asStateFlow()
 
@@ -115,6 +121,7 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
             _libraryGridMode.value = prefs.libraryGridMode
             _librarySortOrder.value = prefs.librarySortOrder
             _repeatExpiredTimerAlert.value = prefs.repeatExpiredTimerAlert
+            _shoppingAisleOverrides.value = prefs.shoppingAisleOverrides
         }
         viewModelScope.launch {
             _shoppingItems.value = repo.loadShoppingList()
@@ -152,7 +159,8 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
             checkedIngs = _checkedIngs.value,
             libraryGridMode = _libraryGridMode.value,
             librarySortOrder = _librarySortOrder.value,
-            repeatExpiredTimerAlert = _repeatExpiredTimerAlert.value
+            repeatExpiredTimerAlert = _repeatExpiredTimerAlert.value,
+            shoppingAisleOverrides = _shoppingAisleOverrides.value
         )
         viewModelScope.launch {
             repo.savePrefs(snapshot).onFailure {
@@ -454,6 +462,20 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // Shopping list
+    fun setShoppingAisleOverride(itemName: String, aisle: ShoppingAisle?) {
+        val key = normalizeAisleOverrideKey(itemName)
+        if (key.isEmpty()) return
+        _shoppingAisleOverrides.update { current ->
+            if (aisle == null) current - key else current + (key to aisle)
+        }
+        persistPrefs()
+        if (aisle != null) {
+            showSnackbar("Corsia per \"$itemName\": ${aisle.label}")
+        } else {
+            showSnackbar("Corsia automatica ripristinata per \"$itemName\"")
+        }
+    }
+
     fun addRecipeIngredientsToShopping(recipe: Recipe, selectedIndices: Set<Int>, currentServings: Int) {
         if (selectedIndices.isEmpty()) return
         val factor = currentServings.toDouble() / recipe.baseServings.coerceAtLeast(1)
@@ -470,16 +492,35 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
                 recipeTitle = recipe.title
             )
         }
-        val merged = mergeShoppingItems(_shoppingItems.value, incoming)
-        persistShopping(merged)
-        showSnackbar("Aggiunti ${incoming.size} ingredienti alla lista spesa")
+        val previous = _shoppingItems.value
+        val merged = mergeShoppingItems(previous, incoming)
+        val reopened = findReopenedCheckedShoppingItems(previous, merged)
+        persistShopping(merged) {
+            val baseMsg = "Aggiunti ${incoming.size} ingredienti alla lista spesa"
+            val msg = if (reopened.isNotEmpty()) {
+                val preview = reopened.take(2).joinToString(", ")
+                val extra = if (reopened.size > 2) " (+${reopened.size - 2})" else ""
+                "$baseMsg · ricontrolla nel carrello: $preview$extra"
+            } else {
+                baseMsg
+            }
+            showSnackbar(msg)
+        }
     }
 
     fun addManualShoppingItem(rawText: String) {
         val item = parseManualShoppingItem(rawText) ?: return
-        val merged = mergeShoppingItems(_shoppingItems.value, listOf(item))
-        persistShopping(merged)
-        showSnackbar("Aggiunto: ${item.name}")
+        val previous = _shoppingItems.value
+        val merged = mergeShoppingItems(previous, listOf(item))
+        val reopened = findReopenedCheckedShoppingItems(previous, merged)
+        persistShopping(merged) {
+            val msg = if (reopened.isNotEmpty()) {
+                "${item.name}: quantità aggiornata, ricontrolla nel carrello"
+            } else {
+                "Aggiunto: ${item.name}"
+            }
+            showSnackbar(msg)
+        }
     }
 
     fun toggleShoppingItem(id: String) {

@@ -3,6 +3,7 @@ package io.github.adrianss31.foglia.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,6 +66,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -464,13 +468,19 @@ fun RecipeDetailScreen(
                 recipe.ingredients.forEachIndexed { idx, ing ->
                     val isChecked = idx in checkedIndices
                     val qty = formatIngredientQuantity(ing, factor)
+                    val a11yLabel = if (qty.isNotBlank()) "$qty ${ing.name}" else ing.name
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onToggleIngredient(idx)
-                            }
+                            .semantics { contentDescription = a11yLabel }
+                            .toggleable(
+                                value = isChecked,
+                                role = Role.Checkbox,
+                                onValueChange = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onToggleIngredient(idx)
+                                }
+                            )
                             .padding(vertical = 12.dp)
                             .alpha(if (isChecked) 0.45f else 1f),
                         verticalAlignment = Alignment.CenterVertically

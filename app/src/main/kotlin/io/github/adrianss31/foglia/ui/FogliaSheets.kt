@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -66,6 +67,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -855,10 +859,16 @@ fun CookIngredientsSheet(
             recipe.ingredients.forEachIndexed { idx, ing ->
                 val isChecked = idx in checkedIndices
                 val qty = formatIngredientQuantity(ing, factor)
+                val a11yLabel = if (qty.isNotBlank()) "$qty ${ing.name}" else ing.name
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onToggleIngredient(idx) }
+                        .semantics { contentDescription = a11yLabel }
+                        .toggleable(
+                            value = isChecked,
+                            role = Role.Checkbox,
+                            onValueChange = { onToggleIngredient(idx) }
+                        )
                         .padding(vertical = 12.dp)
                         .alpha(if (isChecked) 0.45f else 1f),
                     verticalAlignment = Alignment.CenterVertically

@@ -213,9 +213,9 @@ class TimerService : Service() {
     }
 
     private fun buildOngoingNotification(timers: List<ActiveTimer>): Notification {
-        val running = timers.filter { !it.finished }
-        val primary = running.minByOrNull { it.remainingSec } ?: timers.first()
-        val extraCount = (running.size - 1).coerceAtLeast(0)
+        val unfinished = timers.filter { !it.finished }
+        val primary = selectPrimaryOngoingTimer(timers) ?: timers.first()
+        val extraCount = (unfinished.size - 1).coerceAtLeast(0)
 
         val title = if (extraCount > 0) {
             "${formatClock(primary.remainingSec)} · ${primary.label} (+$extraCount)"
@@ -321,6 +321,14 @@ class TimerService : Service() {
         private const val MAX_REPEAT_ALERTS = 12
 
         fun alertNotifId(timerId: String): Int = 2000 + (timerId.hashCode() and 0x7FFF)
+
+        internal fun selectPrimaryOngoingTimer(timers: List<ActiveTimer>): ActiveTimer? {
+            val activeRunning = timers.filter { it.running && !it.finished }
+            val unfinished = timers.filter { !it.finished }
+            return activeRunning.minByOrNull { it.remainingSec }
+                ?: unfinished.minByOrNull { it.remainingSec }
+                ?: timers.firstOrNull()
+        }
 
         fun ensureChannels(context: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
