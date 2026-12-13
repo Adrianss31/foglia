@@ -455,9 +455,7 @@ fun CookModeScreen(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(tickHeight)
-                        .clip(CircleShape)
-                        .background(tickColor)
+                        .height(48.dp)
                         .semantics {
                             contentDescription = "Passo ${idx + 1} di ${recipe.steps.size}"
                             selected = isCurrent
@@ -465,8 +463,17 @@ fun CookModeScreen(
                         }
                         .clickable {
                             scope.launch { pagerState.animateScrollToPage(idx) }
-                        }
-                )
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(tickHeight)
+                            .clip(CircleShape)
+                            .background(tickColor)
+                    )
+                }
             }
         }
 
@@ -485,6 +492,11 @@ fun CookModeScreen(
         // Floating Active Timers Dock (48dp messy-hand buttons + progress bar + overflow expand)
         CookTimersDock(
             timersFlow = timersFlow,
+            currentRecipeId = recipe.id,
+            totalSteps = recipe.steps.size,
+            onJumpToStep = { stepIdx ->
+                scope.launch { pagerState.animateScrollToPage(stepIdx) }
+            },
             onToggleTimer = onToggleTimer,
             onAddMinuteTimer = onAddMinuteTimer,
             onRemoveTimer = onRemoveTimer
@@ -942,6 +954,9 @@ private fun CookStepIngredientsAndTimers(
 @Composable
 fun CookTimersDock(
     timersFlow: StateFlow<List<ActiveTimer>>,
+    currentRecipeId: String? = null,
+    totalSteps: Int = 0,
+    onJumpToStep: ((Int) -> Unit)? = null,
     onToggleTimer: (String) -> Unit,
     onAddMinuteTimer: (String) -> Unit,
     onRemoveTimer: (String) -> Unit
@@ -962,6 +977,12 @@ fun CookTimersDock(
             val progress = if (t.totalSec > 0) {
                 (t.remainingSec.toFloat() / t.totalSec.toFloat()).coerceIn(0f, 1f)
             } else 0f
+            val targetStepIdx = t.stepIndex?.takeIf {
+                onJumpToStep != null &&
+                    currentRecipeId != null &&
+                    t.recipeId == currentRecipeId &&
+                    it in 0 until totalSteps
+            }
 
             Surface(
                 color = if (t.finished) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.tertiaryContainer,
@@ -975,8 +996,21 @@ fun CookTimersDock(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val bodyModifier = if (targetStepIdx != null && onJumpToStep != null) {
+                            Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .semantics {
+                                    contentDescription = "${t.label}, vai al passo ${targetStepIdx + 1}"
+                                    role = Role.Button
+                                }
+                                .clickable { onJumpToStep(targetStepIdx) }
+                                .padding(end = 8.dp, top = 4.dp, bottom = 4.dp)
+                        } else {
+                            Modifier.weight(1f).padding(end = 8.dp)
+                        }
                         Column(
-                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            modifier = bodyModifier,
                             verticalArrangement = Arrangement.spacedBy(1.dp)
                         ) {
                             Text(

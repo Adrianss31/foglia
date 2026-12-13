@@ -577,4 +577,47 @@ class FogliaReliabilityTest {
             assertTrue(p.contains("[timer: 1 ora e 30 min]"))
         }
     }
+
+    // --- Issue #51: Concurrent atomic writes do not corrupt file or share .tmp ---
+
+    @Test
+    fun atomicStorage_concurrentWritesLeaveValidJsonWithoutCorruption() {
+        val file = File(tempFolder.root, "concurrent_recipes.json")
+        val threads = (1..8).map { i ->
+            Thread {
+                repeat(10) { j ->
+                    val payload = json.encodeToString(listOf(Recipe(id = "r_${i}_${j}", title = "Ricetta $i-$j")))
+                    AtomicJsonStorage.writeAtomically(file, payload, keepBackup = true)
+                }
+            }
+        }
+        threads.forEach { it.start() }
+        threads.forEach { it.join() }
+
+        val loaded = AtomicJsonStorage.loadRecipesFromFile(file, json)
+        assertNull(loaded.loadError)
+        assertEquals(1, loaded.recipes.size)
+        // No stray .tmp files left behind
+        val strayTmp = tempFolder.root.listFiles()?.filter { it.name.endsWith(".tmp") }.orEmpty()
+        assertTrue(strayTmp.isEmpty())
+    }
+
+    // --- Issue #54: Shopping list merges cl and dl with ml and l ---
+
+    @Test
+    fun mergeShoppingItems_convertsAndMergesClAndDlWithMlAndL() {
+        val milkCl = listOf(ShoppingItem(id = "1", name = "Latte", amount = 10.0, unit = "cl"))
+        val milkMl = listOf(ShoppingItem(id = "2", name = "latte", amount = 200.0, unit = "ml"))
+        val mergedMilk = mergeShoppingItems(milkCl, milkMl)
+        assertEquals(1, mergedMilk.size)
+        assertEquals(300.0, mergedMilk[0].amount!!, 0.01)
+        assertEquals("ml", mergedMilk[0].unit)
+
+        val creamDl = listOf(ShoppingItem(id = "3", name = "Panna", amount = 5.0, unit = "dl"))
+        val creamMl = listOf(ShoppingItem(id = "4", name = "panna", amount = 600.0, unit = "ml"))
+        val mergedCream = mergeShoppingItems(creamDl, creamMl)
+        assertEquals(1, mergedCream.size)
+        assertEquals(1.1, mergedCream[0].amount!!, 0.01)
+        assertEquals("l", mergedCream[0].unit)
+    }
 }

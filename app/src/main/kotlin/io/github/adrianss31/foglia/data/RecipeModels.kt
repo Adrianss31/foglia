@@ -955,7 +955,7 @@ fun canonicalShoppingUnit(unit: String): String {
 
 private fun unitMergeFamily(canonUnit: String): String = when (canonUnit) {
     "g", "kg" -> "mass"
-    "ml", "l" -> "volume"
+    "ml", "cl", "dl", "l" -> "volume"
     else -> canonUnit
 }
 
@@ -963,6 +963,8 @@ private fun toFamilyBase(amount: Double?, canonUnit: String): Double? {
     if (amount == null) return null
     return when (canonUnit) {
         "kg" -> amount * 1000.0
+        "cl" -> amount * 10.0
+        "dl" -> amount * 100.0
         "l" -> amount * 1000.0
         else -> amount
     }

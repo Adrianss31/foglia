@@ -30,6 +30,9 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.atomic.AtomicLong
 
 data class SnackbarEvent(
     val id: Long = System.nanoTime(),
@@ -108,6 +111,12 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     private val _volumeStepEvents = MutableSharedFlow<Int>(extraBufferCapacity = 8)
     val volumeStepEvents: SharedFlow<Int> = _volumeStepEvents.asSharedFlow()
 
+    private val recipesSaveMutex = Mutex()
+    private val shoppingSaveMutex = Mutex()
+    private val prefsSaveMutex = Mutex()
+    private val recipesWriteGen = AtomicLong(0L)
+    private val shoppingWriteGen = AtomicLong(0L)
+
     @Volatile
     var isCookModeActive: Boolean = false
 
@@ -138,12 +147,12 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
                 val activeRefs = result.recipes.mapNotNull { it.photo }.toSet()
                 launch { repo.cleanupOrphanPhotos(activeRefs) }
             }
-            result.recipes.forEach { r ->
-                val ref = r.photo
-                if (ref != null) {
+            result.recipes
+                .mapNotNull { it.photo }
+                .take(8)
+                .forEach { ref ->
                     launch { FogliaRepository.loadPhotoBitmap(appCtx, ref, 220) }
                 }
-            }
         }
         viewModelScope.launch {
             TimerManager.expiredEvents.collect { finished ->
@@ -163,35 +172,51 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
             shoppingAisleOverrides = _shoppingAisleOverrides.value
         )
         viewModelScope.launch {
-            repo.savePrefs(snapshot).onFailure {
-                showSnackbar("Errore nel salvataggio delle preferenze")
+            prefsSaveMutex.withLock {
+                repo.savePrefs(snapshot).onFailure {
+                    showSnackbar("Errore nel salvataggio delle preferenze")
+                }
             }
         }
     }
 
     private fun persistRecipes(updated: List<Recipe>, onSaved: (() -> Unit)? = null) {
         val previous = _recipes.value
+        val gen = recipesWriteGen.incrementAndGet()
         _recipes.value = updated
         viewModelScope.launch {
-            repo.saveRecipes(updated)
-                .onSuccess { onSaved?.invoke() }
-                .onFailure {
-                    _recipes.value = previous
-                    showSnackbar("Errore nel salvataggio: modifiche non salvate")
-                }
+            recipesSaveMutex.withLock {
+                // Always persist the latest snapshot if a newer edit arrived while waiting
+                val toWrite = if (gen == recipesWriteGen.get()) updated else _recipes.value
+                repo.saveRecipes(toWrite)
+                    .onSuccess { onSaved?.invoke() }
+                    .onFailure {
+                        // Only roll back if no newer edit has superseded this one
+                        if (gen == recipesWriteGen.get()) {
+                            _recipes.value = previous
+                        }
+                        showSnackbar("Errore nel salvataggio: modifiche non salvate")
+                    }
+            }
         }
     }
 
     private fun persistShopping(updated: List<ShoppingItem>, onSaved: (() -> Unit)? = null) {
         val previous = _shoppingItems.value
+        val gen = shoppingWriteGen.incrementAndGet()
         _shoppingItems.value = updated
         viewModelScope.launch {
-            repo.saveShoppingList(updated)
-                .onSuccess { onSaved?.invoke() }
-                .onFailure {
-                    _shoppingItems.value = previous
-                    showSnackbar("Errore nel salvataggio della lista spesa")
-                }
+            shoppingSaveMutex.withLock {
+                val toWrite = if (gen == shoppingWriteGen.get()) updated else _shoppingItems.value
+                repo.saveShoppingList(toWrite)
+                    .onSuccess { onSaved?.invoke() }
+                    .onFailure {
+                        if (gen == shoppingWriteGen.get()) {
+                            _shoppingItems.value = previous
+                        }
+                        showSnackbar("Errore nel salvataggio della lista spesa")
+                    }
+            }
         }
     }
 

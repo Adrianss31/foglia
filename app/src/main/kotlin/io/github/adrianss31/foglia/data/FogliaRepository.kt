@@ -1,7 +1,10 @@
 package io.github.adrianss31.foglia.data
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.util.Log
 import android.util.LruCache
@@ -16,6 +19,11 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 data class RecipesLoadResult(
     val recipes: List<Recipe>,
@@ -34,6 +42,13 @@ data class ValidatedBackupParseResult(
  */
 internal object AtomicJsonStorage {
 
+    private val fileLocks = ConcurrentHashMap<String, ReentrantLock>()
+
+    private fun lockFor(target: File): ReentrantLock {
+        val key = runCatching { target.canonicalPath }.getOrElse { target.absolutePath }
+        return fileLocks.computeIfAbsent(key) { ReentrantLock() }
+    }
+
     fun backupFileFor(target: File): File = File(target.parentFile, "${target.name}.bak")
     fun tempFileFor(target: File): File = File(target.parentFile, "${target.name}.tmp")
 
@@ -44,43 +59,49 @@ internal object AtomicJsonStorage {
         keepBackup: Boolean = true,
         onBackupError: (String, Throwable) -> Unit = { _, _ -> }
     ) {
-        val parent = target.parentFile
-        if (parent != null && !parent.exists()) {
-            parent.mkdirs()
-        }
+        lockFor(target).withLock {
+            val parent = target.parentFile
+            if (parent != null && !parent.exists()) {
+                parent.mkdirs()
+            }
 
-        val tmp = tempFileFor(target)
-        FileOutputStream(tmp).use { fos ->
-            fos.write(content.toByteArray(Charsets.UTF_8))
-            fos.flush()
-            runCatching { fos.fd.sync() }
-        }
-
-        // Preserve last known good file in .bak before replacing primary
-        if (keepBackup && target.exists() && target.length() > 0L) {
-            val bakTmp = File(target.parentFile, "${target.name}.bak.tmp")
-            val bak = backupFileFor(target)
-            runCatching {
-                target.copyTo(bakTmp, overwrite = true)
-                if (!bakTmp.renameTo(bak)) {
-                    bakTmp.copyTo(bak, overwrite = true)
-                    bakTmp.delete()
+            val tmp = File(parent, "${target.name}.${UUID.randomUUID()}.tmp")
+            try {
+                FileOutputStream(tmp).use { fos ->
+                    fos.write(content.toByteArray(Charsets.UTF_8))
+                    fos.flush()
+                    runCatching { fos.fd.sync() }
                 }
-            }.onFailure { err ->
-                runCatching { bakTmp.delete() }
-                onBackupError("Failed to update .bak backup for ${target.name} (backup may be stale)", err)
-            }
-        }
 
-        if (!tmp.renameTo(target)) {
-            // Fallback for filesystems where renameTo cannot overwrite an existing target
-            if (target.exists() && !target.delete()) {
-                tmp.delete()
-                throw IOException("Cannot replace target file: ${target.absolutePath}")
-            }
-            if (!tmp.renameTo(target)) {
-                tmp.copyTo(target, overwrite = true)
-                tmp.delete()
+                // Preserve last known good file in .bak before replacing primary
+                if (keepBackup && target.exists() && target.length() > 0L) {
+                    val bakTmp = File(parent, "${target.name}.${UUID.randomUUID()}.bak.tmp")
+                    val bak = backupFileFor(target)
+                    runCatching {
+                        target.copyTo(bakTmp, overwrite = true)
+                        if (!bakTmp.renameTo(bak)) {
+                            bakTmp.copyTo(bak, overwrite = true)
+                            bakTmp.delete()
+                        }
+                    }.onFailure { err ->
+                        runCatching { bakTmp.delete() }
+                        onBackupError("Failed to update .bak backup for ${target.name} (backup may be stale)", err)
+                    }
+                }
+
+                if (!tmp.renameTo(target)) {
+                    // Fallback for filesystems where renameTo cannot overwrite an existing target
+                    if (target.exists() && !target.delete()) {
+                        throw IOException("Cannot replace target file: ${target.absolutePath}")
+                    }
+                    if (!tmp.renameTo(target)) {
+                        tmp.copyTo(target, overwrite = true)
+                        tmp.delete()
+                    }
+                }
+            } catch (t: Throwable) {
+                runCatching { tmp.delete() }
+                throw t
             }
         }
     }
@@ -289,13 +310,53 @@ class FogliaRepository(private val context: Context) {
     }
 
     suspend fun copyPhotoToInternal(uri: Uri): String? = withContext(Dispatchers.IO) {
+        val dest = File(photosDir, "photo_${UUID.randomUUID()}.jpg")
         runCatching {
-            val dest = File(photosDir, "photo_${UUID.randomUUID()}.jpg")
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             context.contentResolver.openInputStream(uri)?.use { input ->
-                dest.outputStream().use { output -> input.copyTo(output) }
+                BitmapFactory.decodeStream(input, null, bounds)
+            } ?: return@withContext null
+
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                return@withContext null
+            }
+
+            val orientation = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    ExifInterface(input).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION,
+                        ExifInterface.ORIENTATION_NORMAL
+                    )
+                } ?: ExifInterface.ORIENTATION_NORMAL
+            }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, MAX_IMPORT_PHOTO_PX)
+            }
+            val decoded = context.contentResolver.openInputStream(uri)?.use { input ->
+                BitmapFactory.decodeStream(input, null, decodeOpts)
+            } ?: return@withContext null
+
+            val scaled = scaleDownIfNeeded(decoded, MAX_IMPORT_PHOTO_PX)
+            if (scaled !== decoded) decoded.recycle()
+
+            val oriented = applyExifOrientation(scaled, orientation)
+            if (oriented !== scaled) scaled.recycle()
+
+            try {
+                FileOutputStream(dest).use { out ->
+                    val ok = oriented.compress(Bitmap.CompressFormat.JPEG, IMPORT_JPEG_QUALITY, out)
+                    if (!ok) throw IOException("JPEG compression failed")
+                    out.flush()
+                }
+            } finally {
+                oriented.recycle()
             }
             dest.absolutePath
-        }.onFailure { logError("Failed to copy photo to internal storage", it) }.getOrNull()
+        }.onFailure {
+            runCatching { dest.delete() }
+            logError("Failed to import and compress photo", it)
+        }.getOrNull()
     }
 
     suspend fun deleteManagedPhotoIfUnused(photoRef: String?, activePhotoRefs: Set<String>) =
@@ -343,7 +404,46 @@ class FogliaRepository(private val context: Context) {
 
     companion object {
         private const val TAG = "FogliaRepository"
-        private val bitmapCache = LruCache<String, ImageBitmap>(24)
+        private const val MAX_IMPORT_PHOTO_PX = 1600
+        private const val IMPORT_JPEG_QUALITY = 88
+        private const val BITMAP_CACHE_MAX_BYTES = 16 * 1024 * 1024 // 16 MB
+
+        private val bitmapCache = object : LruCache<String, ImageBitmap>(BITMAP_CACHE_MAX_BYTES) {
+            override fun sizeOf(key: String, value: ImageBitmap): Int {
+                // Decoded photos use RGB_565 (2 bytes/px); guard minimum 1 byte
+                return (value.width * value.height * 2).coerceAtLeast(1)
+            }
+        }
+
+        private fun scaleDownIfNeeded(bitmap: Bitmap, maxEdgePx: Int): Bitmap {
+            val longest = max(bitmap.width, bitmap.height)
+            if (longest <= maxEdgePx) return bitmap
+            val ratio = maxEdgePx.toFloat() / longest.toFloat()
+            val targetW = (bitmap.width * ratio).roundToInt().coerceAtLeast(1)
+            val targetH = (bitmap.height * ratio).roundToInt().coerceAtLeast(1)
+            return Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+        }
+
+        private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+            val matrix = Matrix()
+            when (orientation) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+                ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+                ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+                ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+                ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+                ExifInterface.ORIENTATION_TRANSPOSE -> {
+                    matrix.postRotate(90f)
+                    matrix.postScale(-1f, 1f)
+                }
+                ExifInterface.ORIENTATION_TRANSVERSE -> {
+                    matrix.postRotate(270f)
+                    matrix.postScale(-1f, 1f)
+                }
+                else -> return bitmap
+            }
+            return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        }
 
         fun evictPhotoFromCache(photoRef: String) {
             val keysToRemove = bitmapCache.snapshot().keys.filter { it.startsWith("$photoRef@") }
