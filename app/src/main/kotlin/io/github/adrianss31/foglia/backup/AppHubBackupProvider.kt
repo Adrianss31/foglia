@@ -21,7 +21,9 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
+import java.io.IOException
 import java.security.MessageDigest
+import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -152,72 +154,11 @@ class AppHubBackupProvider : ContentProvider() {
         val allowedRoots = allowedRestoreRoots()
 
         return try {
-            ZipInputStream(BufferedInputStream(FileInputStream(stagingFile))).use { zis ->
-                while (true) {
-                    val entry = zis.nextEntry ?: break
-                    val name = entry.name.replace('\\', '/')
-                    if (!entry.isDirectory) {
-                        val rootFolder = name.substringBefore('/', "")
-                        require(rootFolder in allowedRoots) { "Percorso non consentito: $name" }
-                        resolveSafeTarget(dataRoot, name)
-                    }
-                    zis.closeEntry()
-                }
-            }
-
-            val restoredDatabases = mutableSetOf<String>()
-            ZipInputStream(BufferedInputStream(FileInputStream(stagingFile))).use { zis ->
-                while (true) {
-                    val entry = zis.nextEntry ?: break
-                    val name = entry.name.replace('\\', '/')
-                    if (name.startsWith("databases/") && !entry.isDirectory) {
-                        val dbName = name.removePrefix("databases/")
-                        if (!dbName.contains('/') &&
-                            !dbName.endsWith("-wal") &&
-                            !dbName.endsWith("-shm") &&
-                            !dbName.endsWith("-journal")
-                        ) {
-                            restoredDatabases += dbName
-                        }
-                    }
-                    zis.closeEntry()
-                }
-            }
-            val dbDir = File(dataRoot, "databases")
-            for (dbName in restoredDatabases) {
-                File(dbDir, "$dbName-wal").delete()
-                File(dbDir, "$dbName-shm").delete()
-                File(dbDir, "$dbName-journal").delete()
-            }
-
-            var filesRestored = 0
-            val buffer = ByteArray(16 * 1024)
-            ZipInputStream(BufferedInputStream(FileInputStream(stagingFile))).use { zis ->
-                while (true) {
-                    val entry = zis.nextEntry ?: break
-                    val name = entry.name.replace('\\', '/')
-                    if (!entry.isDirectory) {
-                        val target = resolveSafeTarget(dataRoot, name)
-                        target.parentFile?.mkdirs()
-                        val tmp = File(target.parentFile, "${target.name}.apphub_tmp")
-                        FileOutputStream(tmp).use { out ->
-                            while (true) {
-                                val read = zis.read(buffer)
-                                if (read <= 0) break
-                                out.write(buffer, 0, read)
-                            }
-                            out.fd.sync()
-                        }
-                        if (target.exists()) target.delete()
-                        if (!tmp.renameTo(target)) {
-                            tmp.copyTo(target, overwrite = true)
-                            tmp.delete()
-                        }
-                        filesRestored++
-                    }
-                    zis.closeEntry()
-                }
-            }
+            val filesRestored = restoreZipAtomically(
+                stagingFile = stagingFile,
+                dataRoot = dataRoot,
+                allowedRoots = allowedRoots
+            )
 
             stagingFile.delete()
             File(ctx.cacheDir, EXPORT_ZIP_NAME).delete()
@@ -426,6 +367,132 @@ class AppHubBackupProvider : ContentProvider() {
     }
 
     companion object {
+        internal fun resolveSafeTargetStatic(root: File, relativePath: String): File {
+            require(!relativePath.startsWith("/") && !relativePath.contains("..")) {
+                "Percorso ZIP non sicuro: $relativePath"
+            }
+            val rootCanonical = root.canonicalPath + File.separator
+            val target = File(root, relativePath)
+            require(target.canonicalPath.startsWith(rootCanonical)) {
+                "Tentativo di path traversal: $relativePath"
+            }
+            return target
+        }
+
+        /**
+         * All-or-nothing ZIP restore:
+         * 1) Validates and extracts all entries into a temporary staging directory first (rejects
+         *    truncated/corrupted ZIPs, disallowed roots, path traversal, and duplicate entries before
+         *    touching any live file).
+         * 2) Moves existing live files to a backup directory and swaps staged files in.
+         * 3) Rolls back every moved/created file if any step fails, and cleans up temp dirs on exit.
+         */
+        @Throws(IOException::class)
+        internal fun restoreZipAtomically(
+            stagingFile: File,
+            dataRoot: File,
+            allowedRoots: Set<String>
+        ): Int {
+            val token = UUID.randomUUID().toString()
+            val stageDir = File(dataRoot, ".apphub_restore_stage_$token")
+            val backupDir = File(dataRoot, ".apphub_restore_backup_$token")
+            val stagedEntries = mutableListOf<Pair<String, File>>()
+            val seenEntries = HashSet<String>()
+            val restoredDatabases = mutableSetOf<String>()
+
+            try {
+                val buffer = ByteArray(16 * 1024)
+                ZipInputStream(BufferedInputStream(FileInputStream(stagingFile))).use { zis ->
+                    while (true) {
+                        val entry = zis.nextEntry ?: break
+                        val name = entry.name.replace('\\', '/')
+                        if (!entry.isDirectory) {
+                            val rootFolder = name.substringBefore('/', "")
+                            require(rootFolder in allowedRoots) { "Percorso non consentito: $name" }
+                            require(seenEntries.add(name)) { "Entry duplicata nell'archivio: $name" }
+                            resolveSafeTargetStatic(dataRoot, name)
+                            val staged = resolveSafeTargetStatic(stageDir, name)
+                            staged.parentFile?.mkdirs()
+                            FileOutputStream(staged).use { out ->
+                                while (true) {
+                                    val read = zis.read(buffer)
+                                    if (read <= 0) break
+                                    out.write(buffer, 0, read)
+                                }
+                                runCatching { out.fd.sync() }
+                            }
+                            stagedEntries += name to staged
+
+                            if (name.startsWith("databases/")) {
+                                val dbName = name.removePrefix("databases/")
+                                if (!dbName.contains('/') &&
+                                    !dbName.endsWith("-wal") &&
+                                    !dbName.endsWith("-shm") &&
+                                    !dbName.endsWith("-journal")
+                                ) {
+                                    restoredDatabases += dbName
+                                }
+                            }
+                        }
+                        zis.closeEntry()
+                    }
+                }
+
+                val backedUpOriginals = mutableListOf<Pair<File, File>>()
+                val createdLiveFiles = mutableListOf<File>()
+
+                fun moveFile(src: File, dst: File) {
+                    dst.parentFile?.mkdirs()
+                    if (!src.renameTo(dst)) {
+                        src.copyTo(dst, overwrite = true)
+                        if (!src.delete()) {
+                            throw IOException("Impossibile spostare ${src.absolutePath}")
+                        }
+                    }
+                }
+
+                try {
+                    val dbDir = File(dataRoot, "databases")
+                    for (dbName in restoredDatabases) {
+                        for (suffix in listOf("-wal", "-shm", "-journal")) {
+                            val sidecar = File(dbDir, "$dbName$suffix")
+                            if (sidecar.exists()) {
+                                val bak = resolveSafeTargetStatic(backupDir, "databases/$dbName$suffix")
+                                moveFile(sidecar, bak)
+                                backedUpOriginals += sidecar to bak
+                            }
+                        }
+                    }
+
+                    for ((relPath, stagedFile) in stagedEntries) {
+                        val target = resolveSafeTargetStatic(dataRoot, relPath)
+                        if (target.exists()) {
+                            val bak = resolveSafeTargetStatic(backupDir, relPath)
+                            moveFile(target, bak)
+                            backedUpOriginals += target to bak
+                        } else {
+                            createdLiveFiles += target
+                        }
+                        moveFile(stagedFile, target)
+                    }
+                } catch (swapError: Throwable) {
+                    createdLiveFiles.forEach { runCatching { it.delete() } }
+                    backedUpOriginals.asReversed().forEach { (liveTarget, bakCopy) ->
+                        runCatching {
+                            if (liveTarget.exists()) liveTarget.delete()
+                            moveFile(bakCopy, liveTarget)
+                        }
+                    }
+                    throw swapError
+                }
+
+                return stagedEntries.size
+            } finally {
+                runCatching { stageDir.deleteRecursively() }
+                runCatching { backupDir.deleteRecursively() }
+            }
+        }
+
         private const val PROTOCOL_VERSION = 1
         private const val PATH_EXPORT = "export"
         private const val PATH_IMPORT = "import"

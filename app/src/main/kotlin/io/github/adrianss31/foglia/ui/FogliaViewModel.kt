@@ -20,6 +20,9 @@ import io.github.adrianss31.foglia.data.mergeBackupRecipes
 import io.github.adrianss31.foglia.data.mergeShoppingItems
 import io.github.adrianss31.foglia.data.normalizeAisleOverrideKey
 import io.github.adrianss31.foglia.data.parseManualShoppingItem
+import io.github.adrianss31.foglia.data.reinsertRecipeSurgically
+import io.github.adrianss31.foglia.data.reinsertShoppingItemsSurgically
+import io.github.adrianss31.foglia.data.undoBackupImportSurgically
 import io.github.adrianss31.foglia.data.updatedServingsAfterRecipeEdit
 import io.github.adrianss31.foglia.timer.TimerManager
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -325,7 +328,9 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun deleteRecipe(recipeId: String) {
         val previousList = _recipes.value
-        val target = previousList.firstOrNull { it.id == recipeId } ?: return
+        val originalIdx = previousList.indexOfFirst { it.id == recipeId }
+        if (originalIdx < 0) return
+        val target = previousList[originalIdx]
         val prevServings = _servingsMap.value[recipeId]
         val prevChecked = _checkedIngs.value[recipeId]
 
@@ -338,7 +343,7 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
             msg = "Eliminata: ${target.title}",
             actionLabel = "Annulla",
             onAction = {
-                persistRecipes(previousList)
+                persistRecipes(reinsertRecipeSurgically(_recipes.value, target, originalIdx))
                 if (prevServings != null) _servingsMap.update { it + (recipeId to prevServings) }
                 if (prevChecked != null) _checkedIngs.update { it + (recipeId to prevChecked) }
                 persistPrefs()
@@ -560,19 +565,23 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         showSnackbar(
             msg = "Rimossa: ${target.name}",
             actionLabel = "Annulla",
-            onAction = { persistShopping(prev) }
+            onAction = {
+                persistShopping(reinsertShoppingItemsSurgically(_shoppingItems.value, listOf(target)))
+            }
         )
     }
 
     fun clearCheckedShoppingItems() {
         val prev = _shoppingItems.value
-        val remaining = prev.filterNot { it.checked }
-        if (remaining.size == prev.size) return
-        persistShopping(remaining)
+        val removed = prev.filter { it.checked }
+        if (removed.isEmpty()) return
+        persistShopping(prev.filterNot { it.checked })
         showSnackbar(
             msg = "Voci spuntate rimosse",
             actionLabel = "Annulla",
-            onAction = { persistShopping(prev) }
+            onAction = {
+                persistShopping(reinsertShoppingItemsSurgically(_shoppingItems.value, removed))
+            }
         )
     }
 
@@ -583,7 +592,9 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         showSnackbar(
             msg = "Lista della spesa svuotata",
             actionLabel = "Annulla",
-            onAction = { persistShopping(prev) }
+            onAction = {
+                persistShopping(reinsertShoppingItemsSurgically(_shoppingItems.value, prev))
+            }
         )
     }
 
@@ -654,7 +665,16 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
             showSnackbar(
                 msg = message,
                 actionLabel = "Annulla",
-                onAction = { persistRecipes(previousList) }
+                onAction = {
+                    persistRecipes(
+                        undoBackupImportSurgically(
+                            current = _recipes.value,
+                            previousSnapshot = previousList,
+                            importedRecipes = pending.recipes,
+                            mode = mode
+                        )
+                    )
+                }
             )
         }
     }

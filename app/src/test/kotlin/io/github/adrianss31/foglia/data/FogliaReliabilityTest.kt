@@ -1,5 +1,6 @@
 package io.github.adrianss31.foglia.data
 
+import io.github.adrianss31.foglia.backup.AppHubBackupProvider
 import io.github.adrianss31.foglia.timer.TimerManager
 import io.github.adrianss31.foglia.timer.TimerService
 import kotlinx.serialization.encodeToString
@@ -13,6 +14,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class FogliaReliabilityTest {
 
@@ -619,5 +623,152 @@ class FogliaReliabilityTest {
         assertEquals(1, mergedCream.size)
         assertEquals(1.1, mergedCream[0].amount!!, 0.01)
         assertEquals("l", mergedCream[0].unit)
+    }
+
+    // --- Issue #58: Surgical undo preserves intermediate edits ---
+
+    @Test
+    fun surgicalUndo_preservesIntermediateRecipesAndShoppingItems() {
+        val rA = Recipe(id = "a", title = "Ricetta A")
+        val rB = Recipe(id = "b", title = "Ricetta B")
+        val rC = Recipe(id = "c", title = "Ricetta C")
+
+        // Delete A from [A, B], then add C -> [C, B], then undo delete A -> [A, C, B] (C preserved!)
+        val afterUndoDelete = reinsertRecipeSurgically(listOf(rC, rB), rA, originalIndex = 0)
+        assertEquals(listOf("a", "c", "b"), afterUndoDelete.map { it.id })
+
+        // Clear all shopping items [s1, s2], add s3, undo clear -> [s1, s2, s3] without duplicates
+        val s1 = ShoppingItem(id = "s1", name = "Latte")
+        val s2 = ShoppingItem(id = "s2", name = "Burro")
+        val s3 = ShoppingItem(id = "s3", name = "Uova")
+        val afterUndoShopping = reinsertShoppingItemsSurgically(listOf(s3), listOf(s1, s2))
+        assertEquals(listOf("s1", "s2", "s3"), afterUndoShopping.map { it.id })
+
+        // Backup merge undo removes only newly merged IDs, keeps recipe added after import
+        val imported = listOf(rB, rC)
+        val createdAfter = Recipe(id = "d", title = "Creata dopo")
+        val currentAfterMerge = listOf(createdAfter, rA, rB, rC)
+        val afterUndoMerge = undoBackupImportSurgically(
+            current = currentAfterMerge,
+            previousSnapshot = listOf(rA, rB),
+            importedRecipes = imported,
+            mode = BackupImportMode.MERGE
+        )
+        assertEquals(listOf("d", "a", "b"), afterUndoMerge.map { it.id })
+
+        // Backup replace undo preserves recipe created after replace
+        val afterUndoReplace = undoBackupImportSurgically(
+            current = listOf(createdAfter, rC),
+            previousSnapshot = listOf(rA, rB),
+            importedRecipes = listOf(rC),
+            mode = BackupImportMode.REPLACE
+        )
+        assertEquals(listOf("d", "a", "b"), afterUndoReplace.map { it.id })
+    }
+
+    // --- Issue #59: Atomic all-or-nothing AppHub ZIP restore with rollback ---
+
+    @Test
+    fun appHubRestoreZipAtomically_rollsBackOnCorruptOrInvalidArchiveAndSucceedsOnValid() {
+        val dataRoot = tempFolder.newFolder("apphub_root")
+        val filesDir = File(dataRoot, "files").apply { mkdirs() }
+        val origRecipes = File(filesDir, "foglia_recipes.json").apply { writeText("ORIGINAL_RECIPES") }
+        val origPrefs = File(filesDir, "foglia_prefs.json").apply { writeText("ORIGINAL_PREFS") }
+        val allowed = setOf("files", "databases", "shared_prefs")
+
+        // 1) ZIP with one valid entry + one disallowed entry must fail and leave originals untouched
+        val invalidZip = File(tempFolder.root, "invalid.zip")
+        ZipOutputStream(FileOutputStream(invalidZip)).use { zos ->
+            zos.putNextEntry(ZipEntry("files/foglia_recipes.json"))
+            zos.write("NEW_RECIPES".toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("forbidden/hack.txt"))
+            zos.write("BAD".toByteArray())
+            zos.closeEntry()
+        }
+        val invalidRes = runCatching { AppHubBackupProvider.restoreZipAtomically(invalidZip, dataRoot, allowed) }
+        assertTrue(invalidRes.isFailure)
+        assertEquals("ORIGINAL_RECIPES", origRecipes.readText())
+        assertEquals("ORIGINAL_PREFS", origPrefs.readText())
+
+        // 2) Truncated ZIP must fail and leave originals untouched
+        val validZip = File(tempFolder.root, "valid.zip")
+        ZipOutputStream(FileOutputStream(validZip)).use { zos ->
+            zos.putNextEntry(ZipEntry("files/foglia_recipes.json"))
+            zos.write("RESTORED_RECIPES".toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("files/foglia_prefs.json"))
+            zos.write("RESTORED_PREFS".toByteArray())
+            zos.closeEntry()
+        }
+        val truncatedZip = File(tempFolder.root, "truncated.zip")
+        val fullBytes = validZip.readBytes()
+        truncatedZip.writeBytes(fullBytes.copyOf(fullBytes.size / 2))
+        val truncRes = runCatching { AppHubBackupProvider.restoreZipAtomically(truncatedZip, dataRoot, allowed) }
+        assertTrue(truncRes.isFailure)
+        assertEquals("ORIGINAL_RECIPES", origRecipes.readText())
+        assertEquals("ORIGINAL_PREFS", origPrefs.readText())
+
+        // 3) Valid ZIP restores all files and leaves no temp dirs behind
+        val restoredCount = AppHubBackupProvider.restoreZipAtomically(validZip, dataRoot, allowed)
+        assertEquals(2, restoredCount)
+        assertEquals("RESTORED_RECIPES", origRecipes.readText())
+        assertEquals("RESTORED_PREFS", origPrefs.readText())
+        val leftover = dataRoot.listFiles()?.filter { it.name.startsWith(".apphub_restore_") }.orEmpty()
+        assertTrue(leftover.isEmpty())
+    }
+
+    // --- Issue #60: Markdown round-trip with personal notes ---
+
+    @Test
+    fun toFogliaMarkdown_withNotes_roundTripsFaithfullyWithoutPhantomSteps() {
+        val original = INITIAL_RECIPES.first() // Cacio e Pepe with recipe note and step note
+        assertTrue(original.note.isNotBlank())
+        assertTrue(original.steps.any { it.note.isNotBlank() })
+
+        val mdWithNotes = toFogliaMarkdown(original, includeNotes = true)
+        val reimported = parseLLMRecipe(mdWithNotes)
+        assertNotNull(reimported)
+        assertEquals(original.steps.size, reimported!!.steps.size)
+        assertEquals(original.note, reimported.note)
+        original.steps.forEachIndexed { idx, step ->
+            assertEquals(step.note, reimported.steps[idx].note)
+            assertFalse(reimported.steps[idx].text.startsWith("_Nota:"))
+        }
+    }
+
+    // --- Issue #62: Multi-word library search across fields ---
+
+    @Test
+    fun matchesRecipeSearch_supportsMultiWordAcrossFieldsAndAnyOrder() {
+        val pastaLimone = Recipe(
+            id = "r1",
+            title = "Pasta al Limone",
+            category = "Primi",
+            tags = listOf("veloce", "vegetariano"),
+            note = "Ottima nella pentola di coccio",
+            ingredients = listOf(
+                Ingredient(amount = 200.0, unit = "g", name = "Spaghetti"),
+                Ingredient(amount = 1.0, unit = "", name = "Limone")
+            ),
+            steps = listOf(RecipeStep(text = "Manteca con il succo di limone."))
+        )
+        val pollo = Recipe(
+            id = "r2",
+            title = "Pollo Speziato",
+            category = "Secondi",
+            ingredients = listOf(
+                Ingredient(amount = 400.0, unit = "g", name = "Pollo"),
+                Ingredient(amount = 1.0, unit = "cucchiaio", name = "Curry")
+            )
+        )
+
+        assertTrue(matchesRecipeSearch(pastaLimone, "limone pasta"))
+        assertTrue(matchesRecipeSearch(pastaLimone, "pasta limone"))
+        assertTrue(matchesRecipeSearch(pastaLimone, "veloce vegetariano"))
+        assertTrue(matchesRecipeSearch(pastaLimone, "limone coccio"))
+        assertFalse(matchesRecipeSearch(pastaLimone, "limone curry"))
+        assertTrue(matchesRecipeSearch(pollo, "pollo curry"))
+        assertTrue(matchesRecipeSearch(pollo, "   "))
     }
 }

@@ -61,6 +61,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -107,28 +108,30 @@ fun ImportAiSheet(
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
 
-    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Incolla, 1 = Prompt, 2 = Manuale
-    var rawText by remember(initialText) { mutableStateOf(initialText) }
-    var promptSystemMode by remember { mutableStateOf(false) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Incolla, 1 = Prompt, 2 = Manuale
+    var rawText by rememberSaveable(initialText) { mutableStateOf(initialText) }
+    var promptSystemMode by rememberSaveable { mutableStateOf(false) }
 
     val parsedResult = remember(rawText) { parseLLMRecipeDetailed(rawText) }
     val parsed = parsedResult?.recipe
 
-    var importSource by remember { mutableStateOf("Da Gemini") }
-    var importCategoryOverride by remember { mutableStateOf<String?>(null) }
+    var importSource by rememberSaveable { mutableStateOf("Da Gemini") }
+    var importCategoryOverride by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(parsed?.category) {
-        importCategoryOverride = parsed?.category
+        if (importCategoryOverride == null || parsed?.category != null) {
+            importCategoryOverride = parsed?.category
+        }
     }
 
     // Manual creation state (Tab 2)
-    var manualTitle by remember { mutableStateOf("") }
-    var manualTime by remember { mutableStateOf("20") }
-    var manualServings by remember { mutableStateOf("2") }
-    var manualCategory by remember { mutableStateOf("Primi") }
-    var manualTags by remember { mutableStateOf("") }
-    var manualIngs by remember { mutableStateOf("") }
-    var manualSteps by remember { mutableStateOf("") }
+    var manualTitle by rememberSaveable { mutableStateOf("") }
+    var manualTime by rememberSaveable { mutableStateOf("20") }
+    var manualServings by rememberSaveable { mutableStateOf("2") }
+    var manualCategory by rememberSaveable { mutableStateOf("Primi") }
+    var manualTags by rememberSaveable { mutableStateOf("") }
+    var manualIngs by rememberSaveable { mutableStateOf("") }
+    var manualSteps by rememberSaveable { mutableStateOf("") }
 
     fun buildManualRecipe(): Recipe? {
         val cleanTitle = manualTitle.trim()
@@ -504,7 +507,7 @@ fun NoteEditorSheet(
     onSave: (String) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var text by remember(initialNote) { mutableStateOf(initialNote) }
+    var text by rememberSaveable(title, initialNote) { mutableStateOf(initialNote) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -560,15 +563,15 @@ fun QuickEditSheet(
     onDelete: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var title by remember(recipe.id) { mutableStateOf(recipe.title) }
-    var timeText by remember(recipe.id) { mutableStateOf(recipe.timeMin.toString()) }
-    var servingsText by remember(recipe.id) { mutableStateOf(recipe.baseServings.toString()) }
-    var category by remember(recipe.id) { mutableStateOf(recipe.category) }
-    var source by remember(recipe.id) { mutableStateOf(recipe.source) }
-    var tagsText by remember(recipe.id) { mutableStateOf(recipe.tags.joinToString(", ")) }
-    var confirmDelete by remember { mutableStateOf(false) }
+    var title by rememberSaveable(recipe.id) { mutableStateOf(recipe.title) }
+    var timeText by rememberSaveable(recipe.id) { mutableStateOf(recipe.timeMin.toString()) }
+    var servingsText by rememberSaveable(recipe.id) { mutableStateOf(recipe.baseServings.toString()) }
+    var category by rememberSaveable(recipe.id) { mutableStateOf(recipe.category) }
+    var source by rememberSaveable(recipe.id) { mutableStateOf(recipe.source) }
+    var tagsText by rememberSaveable(recipe.id) { mutableStateOf(recipe.tags.joinToString(", ")) }
+    var confirmDelete by rememberSaveable(recipe.id) { mutableStateOf(false) }
 
-    var ingText by remember(recipe.id) {
+    var ingText by rememberSaveable(recipe.id) {
         mutableStateOf(
             recipe.ingredients.joinToString("\n") { ing ->
                 val qty = formatIngredientQuantity(ing, 1.0)
@@ -576,7 +579,7 @@ fun QuickEditSheet(
             }
         )
     }
-    var stepsText by remember(recipe.id) {
+    var stepsText by rememberSaveable(recipe.id) {
         mutableStateOf(
             recipe.steps.joinToString("\n") { st ->
                 val timers = st.allDurationsSec.joinToString("") { sec ->
@@ -1129,8 +1132,8 @@ fun AiRefineSheet(
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
 
-    var selectedPreset by remember { mutableStateOf<AiRefinePreset?>(AiRefinePreset.VEGETARIAN) }
-    var customRequest by remember { mutableStateOf("") }
+    var selectedPreset by rememberSaveable(recipe.id) { mutableStateOf<AiRefinePreset?>(AiRefinePreset.VEGETARIAN) }
+    var customRequest by rememberSaveable(recipe.id) { mutableStateOf("") }
 
     val prompt = remember(recipe, selectedPreset, customRequest) {
         buildAiRefinePrompt(recipe, selectedPreset, customRequest)
@@ -1239,9 +1242,9 @@ fun TonightSuggestionSheet(
     onSelectRecipe: (String) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var maxTimeMin by remember { mutableStateOf<Int?>(null) }
-    var pantryQuery by remember { mutableStateOf("") }
-    var shuffleSeed by remember { mutableIntStateOf(0) }
+    var maxTimeMin by rememberSaveable { mutableStateOf<Int?>(null) }
+    var pantryQuery by rememberSaveable { mutableStateOf("") }
+    var shuffleSeed by rememberSaveable { mutableIntStateOf(0) }
 
     val orderedRecipes = remember(recipes, shuffleSeed) {
         if (shuffleSeed == 0) recipes else recipes.shuffled(kotlin.random.Random(shuffleSeed))

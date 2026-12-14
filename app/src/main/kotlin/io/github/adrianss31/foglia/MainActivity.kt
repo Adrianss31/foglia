@@ -21,7 +21,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        handleIncomingIntent(intent)
+        if (savedInstanceState == null) {
+            handleIncomingIntent(intent)
+        }
 
         setContent {
             val systemDark = isSystemInDarkTheme()
@@ -36,6 +38,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleIncomingIntent(intent)
     }
 
@@ -56,7 +59,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        when (intent?.action) {
+        val action = intent?.action ?: return
+        var consumed = true
+        when (action) {
             Intent.ACTION_SEND -> {
                 if (intent.type == "text/plain") {
                     val shared = intent.getStringExtra(Intent.EXTRA_TEXT)
@@ -86,6 +91,10 @@ class MainActivity : ComponentActivity() {
                 }
                 viewModel.onCookSessionDeepLinkReceived(recipeId, stepIndex)
             }
+            else -> consumed = false
+        }
+        if (consumed) {
+            setIntent(Intent(Intent.ACTION_MAIN))
         }
     }
 

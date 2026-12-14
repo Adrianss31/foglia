@@ -93,6 +93,48 @@ fun mergeBackupRecipes(existing: List<Recipe>, incoming: List<Recipe>): List<Rec
     return existing + newOnly
 }
 
+fun reinsertRecipeSurgically(
+    current: List<Recipe>,
+    removed: Recipe,
+    originalIndex: Int
+): List<Recipe> {
+    if (current.any { it.id == removed.id }) return current
+    val targetIndex = originalIndex.coerceIn(0, current.size)
+    return current.toMutableList().apply { add(targetIndex, removed) }
+}
+
+fun reinsertShoppingItemsSurgically(
+    current: List<ShoppingItem>,
+    removed: List<ShoppingItem>
+): List<ShoppingItem> {
+    if (removed.isEmpty()) return current
+    val existingIds = current.mapTo(HashSet()) { it.id }
+    val toRestore = removed.filter { it.id !in existingIds }
+    return if (toRestore.isEmpty()) current else toRestore + current
+}
+
+fun undoBackupImportSurgically(
+    current: List<Recipe>,
+    previousSnapshot: List<Recipe>,
+    importedRecipes: List<Recipe>,
+    mode: BackupImportMode
+): List<Recipe> {
+    val prevIds = previousSnapshot.mapTo(HashSet()) { it.id }
+    val importedIds = importedRecipes.mapTo(HashSet()) { it.id }
+    return when (mode) {
+        BackupImportMode.MERGE -> {
+            // Remove only the newly merged IDs; keep previous recipes and any recipes added after the import
+            val addedByMerge = importedIds - prevIds
+            current.filterNot { it.id in addedByMerge }
+        }
+        BackupImportMode.REPLACE -> {
+            // Keep recipes created after the replace, and restore the previous snapshot
+            val createdAfterImport = current.filter { it.id !in importedIds && it.id !in prevIds }
+            createdAfterImport + previousSnapshot
+        }
+    }
+}
+
 @Immutable
 @Serializable
 data class ActiveTimer(
@@ -284,19 +326,23 @@ fun normalizeForSearch(text: String): String {
 }
 
 fun matchesRecipeSearch(recipe: Recipe, query: String): Boolean {
-    val q = normalizeForSearch(query)
-    if (q.isEmpty()) return true
-    if (normalizeForSearch(recipe.title).contains(q)) return true
-    if (normalizeForSearch(recipe.category).contains(q)) return true
-    if (recipe.note.isNotBlank() && normalizeForSearch(recipe.note).contains(q)) return true
-    if (recipe.ingredients.any { normalizeForSearch(it.name).contains(q) }) return true
-    if (recipe.tags.any { normalizeForSearch(it).contains(q) }) return true
-    if (recipe.steps.any { st ->
-            normalizeForSearch(st.text).contains(q) ||
-                (st.note.isNotBlank() && normalizeForSearch(st.note).contains(q))
+    val normalizedQuery = normalizeForSearch(query)
+    if (normalizedQuery.isEmpty()) return true
+    val terms = normalizedQuery.split(Regex("""\s+""")).filter { it.isNotEmpty() }
+    if (terms.isEmpty()) return true
+
+    val searchableFields = buildList {
+        add(normalizeForSearch(recipe.title))
+        add(normalizeForSearch(recipe.category))
+        if (recipe.note.isNotBlank()) add(normalizeForSearch(recipe.note))
+        recipe.ingredients.forEach { add(normalizeForSearch(it.name)) }
+        recipe.tags.forEach { add(normalizeForSearch(it)) }
+        recipe.steps.forEach { st ->
+            add(normalizeForSearch(st.text))
+            if (st.note.isNotBlank()) add(normalizeForSearch(st.note))
         }
-    ) return true
-    return false
+    }
+    return terms.all { term -> searchableFields.any { it.contains(term) } }
 }
 
 fun updatedServingsAfterRecipeEdit(
@@ -708,10 +754,14 @@ fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
     if (title.length > 56) title = title.take(53) + "…"
 
     var mode = "header"
+    var recipeNote = ""
     val headerLines = mutableListOf<String>()
     val rawIngredients = mutableListOf<String>()
     val ignoredSubheaders = mutableListOf<String>()
-    val rawSteps = mutableListOf<String>()
+    val rawSteps = mutableListOf<Pair<String, String>>() // (rawStepLine, stepNote)
+
+    val recipeNoteRegex = Regex("""^>\s*\*?\*?nota\s*:\*?\*?\s*(.+)$""", RegexOption.IGNORE_CASE)
+    val stepNoteRegex = Regex("""^[_*]*nota\s*:\s*(.+?)[_*]*$""", RegexOption.IGNORE_CASE)
 
     for (i in 1 until lines.size) {
         val line = lines[i]
@@ -722,6 +772,13 @@ fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
         }
         if (Regex("""^#*\s*\*?\*?(preparazione|procedimento|istruzioni|passaggi)""").containsMatchIn(low)) {
             mode = "step"
+            continue
+        }
+        recipeNoteRegex.matchEntire(line)?.let { m ->
+            val extracted = m.groupValues[1].trim()
+            if (extracted.isNotEmpty()) {
+                recipeNote = if (recipeNote.isEmpty()) extracted else "$recipeNote\n$extracted"
+            }
             continue
         }
         if (low.startsWith("porzioni:") || low.startsWith("tempo:") || low.startsWith("categoria:") ||
@@ -740,7 +797,17 @@ fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
                 rawIngredients += line
             }
         } else if (mode == "step" || Regex("""^\d+[.)]\s+""").containsMatchIn(line)) {
-            rawSteps += line
+            val stepNoteMatch = stepNoteRegex.matchEntire(line)
+            if (stepNoteMatch != null && rawSteps.isNotEmpty()) {
+                val noteText = stepNoteMatch.groupValues[1].trim()
+                if (noteText.isNotEmpty()) {
+                    val (prevStep, prevNote) = rawSteps.last()
+                    val combined = if (prevNote.isEmpty()) noteText else "$prevNote\n$noteText"
+                    rawSteps[rawSteps.lastIndex] = prevStep to combined
+                }
+            } else if (stepNoteMatch == null) {
+                rawSteps += line to ""
+            }
         } else if (mode == "header") {
             headerLines += line
         }
@@ -782,7 +849,7 @@ fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
     val unrecognized = rawIngredients.zip(ingredients).mapNotNull { (rawLine, ing) ->
         if (ing.amount == null && ing.unit.isBlank()) rawLine.replace(Regex("""^[-*•]\s*"""), "").trim() else null
     }
-    val steps = rawSteps.map { parseStepLine(it, ingredients) }
+    val steps = rawSteps.map { (line, stepNote) -> parseStepLine(line, ingredients, existingNote = stepNote) }
 
     val titleAndIngLower = (title + " " + ingredients.joinToString(" ") { it.name }).lowercase()
     val inferredCat = explicitCategory ?: when {
@@ -804,7 +871,7 @@ fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
         baseServings = servings,
         favorite = false,
         photo = null,
-        note = "",
+        note = recipeNote,
         ingredients = ingredients,
         steps = steps,
         tags = parsedTags,

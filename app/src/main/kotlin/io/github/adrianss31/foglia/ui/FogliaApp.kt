@@ -117,7 +117,20 @@ fun FogliaApp(
 
     var showImportSheet by rememberSaveable { mutableStateOf(false) }
     var importInitialText by rememberSaveable { mutableStateOf("") }
-    var noteTarget by remember { mutableStateOf<NoteTarget?>(null) }
+    var noteTargetKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val noteTarget: NoteTarget? = when {
+        noteTargetKey == "recipe" -> NoteTarget.RecipeNote
+        noteTargetKey?.startsWith("step:") == true ->
+            noteTargetKey?.removePrefix("step:")?.toIntOrNull()?.let { NoteTarget.StepNote(it) }
+        else -> null
+    }
+    fun setNoteTarget(target: NoteTarget?) {
+        noteTargetKey = when (target) {
+            null -> null
+            NoteTarget.RecipeNote -> "recipe"
+            is NoteTarget.StepNote -> "step:${target.index}"
+        }
+    }
     var showEditSheet by rememberSaveable { mutableStateOf(false) }
     var showCookIngsSheet by rememberSaveable { mutableStateOf(false) }
     var showShareSheet by rememberSaveable { mutableStateOf(false) }
@@ -240,7 +253,7 @@ fun FogliaApp(
             showShareSheet = false
             showAiRefineSheet = false
             showAddToShoppingSheet = false
-            noteTarget = null
+            setNoteTarget(null)
         }
     }
 
@@ -536,8 +549,8 @@ fun FogliaApp(
                                 )
                             },
                             onRemovePhoto = { viewModel.removePhoto(activeRecipe.id) },
-                            onEditRecipeNote = { noteTarget = NoteTarget.RecipeNote },
-                            onEditStepNote = { idx -> noteTarget = NoteTarget.StepNote(idx) },
+                            onEditRecipeNote = { setNoteTarget(NoteTarget.RecipeNote) },
+                            onEditStepNote = { idx -> setNoteTarget(NoteTarget.StepNote(idx)) },
                             onAdjustServings = { delta -> viewModel.adjustServings(activeRecipe, delta) },
                             onToggleIngredient = { idx -> viewModel.toggleIngredientChecked(activeRecipe.id, idx) },
                             onStartTimer = { sec, label, stepIdx ->
@@ -574,8 +587,8 @@ fun FogliaApp(
                             onRemoveTimer = viewModel::removeTimer,
                             onDismissTimerPrompt = viewModel::dismissTimerPrompt,
                             onOpenIngredientsSheet = { showCookIngsSheet = true },
-                            onEditStepNote = { idx -> noteTarget = NoteTarget.StepNote(idx) },
-                            onEditRecipeNote = { noteTarget = NoteTarget.RecipeNote },
+                            onEditStepNote = { idx -> setNoteTarget(NoteTarget.StepNote(idx)) },
+                            onEditRecipeNote = { setNoteTarget(NoteTarget.RecipeNote) },
                             onFinishRecipe = {
                                 CookSessionNotification.cancel(context)
                                 viewModel.completeRecipeCooking(activeRecipe.id)
@@ -615,13 +628,13 @@ fun FogliaApp(
         NoteEditorSheet(
             title = sheetTitle,
             initialNote = existing,
-            onDismiss = { noteTarget = null },
+            onDismiss = { setNoteTarget(null) },
             onSave = { updatedNote ->
                 when (activeNoteTarget) {
                     NoteTarget.RecipeNote -> viewModel.updateRecipeNote(activeRecipe.id, updatedNote)
                     is NoteTarget.StepNote -> viewModel.updateStepNote(activeRecipe.id, activeNoteTarget.index, updatedNote)
                 }
-                noteTarget = null
+                setNoteTarget(null)
             }
         )
     }
