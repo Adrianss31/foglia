@@ -43,17 +43,15 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (viewModel.isCookModeActive && event.action == KeyEvent.ACTION_DOWN) {
-            when (event.keyCode) {
-                KeyEvent.KEYCODE_VOLUME_DOWN -> {
-                    viewModel.emitVolumeStepDelta(+1)
-                    return true
-                }
-                KeyEvent.KEYCODE_VOLUME_UP -> {
-                    viewModel.emitVolumeStepDelta(-1)
-                    return true
-                }
+        if (viewModel.isCookModeActive &&
+            (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || event.keyCode == KeyEvent.KEYCODE_VOLUME_UP)
+        ) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                val delta = if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) +1 else -1
+                viewModel.emitVolumeStepDelta(delta)
             }
+            // Always consume volume key events (including long-press repeats and ACTION_UP) while in Cook Mode
+            return true
         }
         return super.dispatchKeyEvent(event)
     }

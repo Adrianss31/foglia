@@ -217,37 +217,66 @@ data class ParsedRecipeResult(
     val ignoredSubheaders: List<String> = emptyList()
 )
 
-fun formatScaledAmount(amount: Double?, factor: Double): String {
+fun formatScaledAmount(amount: Double?, factor: Double, allowFractions: Boolean = true): String {
     if (amount == null || amount.isNaN()) return ""
     val value = amount * factor
-    return when {
-        abs(value - 0.25) < 0.04 -> "¼"
-        abs(value - (1.0 / 3.0)) < 0.04 -> "⅓"
-        abs(value - 0.5) < 0.04 -> "½"
-        abs(value - (2.0 / 3.0)) < 0.04 -> "⅔"
-        abs(value - 0.75) < 0.04 -> "¾"
-        abs(value - 1.5) < 0.04 -> "1½"
-        value >= 10.0 -> value.roundToInt().toString()
-        else -> {
-            val rounded = (value * 10.0).roundToInt() / 10.0
-            if (rounded == rounded.roundToInt().toDouble()) {
-                rounded.roundToInt().toString()
-            } else {
-                rounded.toString().replace('.', ',')
-            }
+    if (value <= 0.0) return "0"
+
+    if (allowFractions && value < 10.0) {
+        val whole = value.toInt()
+        val frac = value - whole
+        val fracSymbol = when {
+            abs(frac - 0.125) < 0.025 -> "⅛"
+            abs(frac - 0.25) < 0.035 -> "¼"
+            abs(frac - (1.0 / 3.0)) < 0.035 -> "⅓"
+            abs(frac - 0.5) < 0.035 -> "½"
+            abs(frac - (2.0 / 3.0)) < 0.035 -> "⅔"
+            abs(frac - 0.75) < 0.035 -> "¾"
+            else -> null
         }
+        if (fracSymbol != null) {
+            return if (whole == 0) fracSymbol else "$whole$fracSymbol"
+        }
+    }
+
+    val rounded = (value * 10.0).roundToInt() / 10.0
+    if (rounded <= 0.0) {
+        return "0,1"
+    }
+    return if (rounded == rounded.roundToInt().toDouble()) {
+        rounded.roundToInt().toString()
+    } else {
+        rounded.toString().replace('.', ',')
     }
 }
 
 fun formatIngredientQuantity(ing: Ingredient, factor: Double = 1.0): String {
-    val minStr = formatScaledAmount(ing.amount, factor)
-    val maxStr = formatScaledAmount(ing.maxAmount, factor)
+    val scaledMin = ing.amount?.times(factor)
+    val scaledMax = ing.maxAmount?.times(factor)
+    val lowerUnit = ing.unit.trim().lowercase()
+
+    val (effMin, effMax, effUnit, useFractions) = when {
+        scaledMin != null && scaledMin >= 1000.0 && (lowerUnit == "g" || lowerUnit == "gr") ->
+            listOf(scaledMin / 1000.0, scaledMax?.div(1000.0), "kg", false)
+        scaledMin != null && scaledMin >= 1000.0 && lowerUnit == "ml" ->
+            listOf(scaledMin / 1000.0, scaledMax?.div(1000.0), "l", false)
+        else ->
+            listOf(scaledMin, scaledMax, ing.unit, true)
+    }
+
+    val minVal = effMin as Double?
+    val maxVal = effMax as Double?
+    val unitStr = effUnit as String
+    val allowFrac = useFractions as Boolean
+
+    val minStr = formatScaledAmount(minVal, 1.0, allowFractions = allowFrac)
+    val maxStr = formatScaledAmount(maxVal, 1.0, allowFractions = allowFrac)
     val amountPart = when {
         minStr.isNotEmpty() && maxStr.isNotEmpty() -> "$minStr–$maxStr"
         minStr.isNotEmpty() -> minStr
         else -> ""
     }
-    return listOf(amountPart, ing.unit).filter { it.isNotBlank() }.joinToString(" ")
+    return listOf(amountPart, unitStr).filter { it.isNotBlank() }.joinToString(" ")
 }
 
 private fun stepFractionLabel(fraction: Double): String = when {
@@ -260,7 +289,7 @@ private fun stepFractionLabel(fraction: Double): String = when {
 }
 
 private val PARTIAL_FRACTION_PATTERNS: List<Pair<Regex, Double>> = listOf(
-    Regex("""(?:la\s+)?metà(?:\s+(?:del|della|dello|dei|degli|delle|di|d['’]))?\s*$""", RegexOption.IGNORE_CASE) to 0.5,
+    Regex("""(?:la\s+)?met[aà](?:\s+(?:del|della|dello|dei|degli|delle|di|d['’]))?\s*$""", RegexOption.IGNORE_CASE) to 0.5,
     Regex("""(?:un\s+)?terzo(?:\s+(?:del|della|dello|dei|degli|delle|di|d['’]))?\s*$""", RegexOption.IGNORE_CASE) to (1.0 / 3.0),
     Regex("""(?:due\s+)terzi(?:\s+(?:del|della|dello|dei|degli|delle|di|d['’]))?\s*$""", RegexOption.IGNORE_CASE) to (2.0 / 3.0),
     Regex("""(?:un\s+)?quarto(?:\s+(?:del|della|dello|dei|degli|delle|di|d['’]))?\s*$""", RegexOption.IGNORE_CASE) to 0.25,
@@ -272,12 +301,51 @@ private val PARTIAL_FRACTION_PATTERNS: List<Pair<Regex, Double>> = listOf(
     Regex("""(?:¾|3/4)\s+(?:del|della|dello|dei|degli|delle|di|d['’])\s*$""", RegexOption.IGNORE_CASE) to 0.75
 )
 
+private val WORD_TOKEN_REGEX = Regex("""[\p{L}]+""")
+
+private val INGREDIENT_STOPWORDS = setOf(
+    "di", "del", "della", "dello", "dei", "degli", "delle",
+    "da", "con", "in", "al", "alla", "allo", "ai", "agli", "alle",
+    "per", "fresco", "fresca", "freschi", "fresche", "secco", "secca",
+    "tritato", "grattugiato", "intero", "intera", "fine", "grosso", "qb"
+)
+
+private fun italianWordStem(normalizedToken: String): String {
+    return if (normalizedToken.length >= 4 && normalizedToken.last() in charArrayOf('a', 'e', 'i', 'o')) {
+        normalizedToken.dropLast(1)
+    } else {
+        normalizedToken
+    }
+}
+
+private fun significantIngredientStems(ingredient: Ingredient): List<String> {
+    return WORD_TOKEN_REGEX.findAll(normalizeForSearch(ingredient.name))
+        .map { it.value }
+        .filter { it.length >= 4 && it !in INGREDIENT_STOPWORDS }
+        .map { italianWordStem(it) }
+        .distinct()
+        .toList()
+}
+
+private fun findIngredientMatchStartInStep(stepText: String, ingredient: Ingredient): Int? {
+    val ingStems = significantIngredientStems(ingredient)
+    if (ingStems.isEmpty()) return null
+    val stemSet = ingStems.toHashSet()
+    val normalizedStep = normalizeForSearch(stepText)
+    for (match in WORD_TOKEN_REGEX.findAll(normalizedStep)) {
+        val word = match.value
+        if (word.length >= 4 && italianWordStem(word) in stemSet) {
+            return match.range.first
+        }
+    }
+    return null
+}
+
 fun detectStepIngredientFraction(stepText: String, ingredient: Ingredient): Double? {
-    val kw = ingredient.name.lowercase().split(Regex("""\s+""")).firstOrNull { it.length > 3 } ?: return null
-    val lowerStep = stepText.lowercase()
-    val kwIdx = lowerStep.indexOf(kw)
+    val normalizedStep = normalizeForSearch(stepText)
+    val kwIdx = findIngredientMatchStartInStep(stepText, ingredient) ?: return null
     if (kwIdx <= 0) return null
-    val prefixWindow = lowerStep.substring((kwIdx - 28).coerceAtLeast(0), kwIdx)
+    val prefixWindow = normalizedStep.substring((kwIdx - 28).coerceAtLeast(0), kwIdx)
     for ((regex, fraction) in PARTIAL_FRACTION_PATTERNS) {
         if (regex.containsMatchIn(prefixWindow)) {
             return fraction
@@ -355,6 +423,39 @@ fun updatedServingsAfterRecipeEdit(
     } else {
         currentServingsMap
     }
+}
+
+fun remapCheckedIngredientsAfterEdit(
+    previous: List<Ingredient>,
+    updated: List<Ingredient>,
+    checkedIndices: Set<Int>
+): Set<Int> {
+    if (checkedIndices.isEmpty() || updated.isEmpty()) return emptySet()
+    if (previous == updated) {
+        return checkedIndices.filter { it in updated.indices }.toSet()
+    }
+    val usedNewIndices = mutableSetOf<Int>()
+    val remapped = mutableSetOf<Int>()
+    val newKeys = updated.map { normalizeForSearch(it.name) }
+
+    for (oldIdx in checkedIndices.sorted()) {
+        val oldIng = previous.getOrNull(oldIdx) ?: continue
+        val oldKey = normalizeForSearch(oldIng.name)
+        if (oldKey.isEmpty()) continue
+        // Prefer exact name + unit match, fallback to name match
+        val exactMatch = updated.indices.firstOrNull { idx ->
+            idx !in usedNewIndices && newKeys[idx] == oldKey &&
+                canonicalShoppingUnit(updated[idx].unit) == canonicalShoppingUnit(oldIng.unit)
+        }
+        val nameMatch = exactMatch ?: updated.indices.firstOrNull { idx ->
+            idx !in usedNewIndices && newKeys[idx] == oldKey
+        }
+        if (nameMatch != null) {
+            usedNewIndices += nameMatch
+            remapped += nameMatch
+        }
+    }
+    return remapped
 }
 
 fun formatStepTimerLabel(
@@ -692,12 +793,10 @@ fun parseStepLine(rawLine: String, ingredients: List<Ingredient>, existingNote: 
         }
     }
 
-    val lowerStep = cleanStep.lowercase()
     val linked = mutableListOf<Int>()
     val fractions = mutableMapOf<Int, Double>()
     ingredients.forEachIndexed { idx, ing ->
-        val kw = ing.name.lowercase().split(Regex("""\s+""")).firstOrNull { it.length > 3 }
-        if (kw != null && lowerStep.contains(kw)) {
+        if (findIngredientMatchStartInStep(cleanStep, ing) != null) {
             linked += idx
             detectStepIngredientFraction(cleanStep, ing)?.let { frac ->
                 fractions[idx] = frac
@@ -714,23 +813,54 @@ fun parseStepLine(rawLine: String, ingredients: List<Ingredient>, existingNote: 
     )
 }
 
-private fun parseTimeFromText(text: String): Int? {
+private val TIME_EXPR_REGEX = Regex(
+    """(?:(\d+)\s*(?:ore|ora|h\b)(?:\s*(?:e\s*)?(\d+)\s*(?:minuti|minuto|min|m\b))?|(\d+)\s*(?:minuti|minuto|min\b))""",
+    RegexOption.IGNORE_CASE
+)
+
+private fun parseAllTimesInText(text: String): List<Int> {
     val low = text.lowercase()
-    // Match "1 ora e 20 min" or "1h 30m" or "1 ora"
-    val hoursAndMin = Regex("""(\d+)\s*(?:ore|ora|h\b)(?:\s*(?:e\s*)?(\d+)\s*(?:minuti|minuto|min|m\b))?""")
-        .find(low)
-    if (hoursAndMin != null) {
-        val h = hoursAndMin.groupValues[1].toIntOrNull() ?: 0
-        val m = hoursAndMin.groupValues[2].toIntOrNull() ?: 0
-        val total = h * 60 + m
-        if (total > 0) return total.coerceIn(5, 480)
+    val results = mutableListOf<Int>()
+    for (m in TIME_EXPR_REGEX.findAll(low)) {
+        val h = m.groupValues[1].toIntOrNull()
+        if (h != null) {
+            val min = m.groupValues[2].toIntOrNull() ?: 0
+            val total = h * 60 + min
+            if (total > 0) results += total
+        } else {
+            val min = m.groupValues[3].toIntOrNull()
+            if (min != null && min > 0) results += min
+        }
     }
-    val minsOnly = Regex("""(\d+)\s*(?:minuti|minuto|min\b)""").find(low)
-    if (minsOnly != null) {
-        val m = minsOnly.groupValues[1].toIntOrNull()
-        if (m != null) return m.coerceIn(5, 480)
+    return results
+}
+
+private fun parseTimeFromText(text: String): Int? {
+    return parseAllTimesInText(text).firstOrNull()?.coerceIn(5, 480)
+}
+
+private fun parseHeaderTotalTimeMin(headerBlock: String, headerLines: List<String>): Int {
+    // Priority 1: explicit "Tempo totale: X" (never double-sum parenthetical breakdown)
+    val explicitTotal = Regex("""tempo\s+totale\s*:\s*([^|\n(]+)""", RegexOption.IGNORE_CASE)
+        .find(headerBlock)?.groupValues?.get(1)
+    if (explicitTotal != null) {
+        parseTimeFromText(explicitTotal)?.let { return it }
     }
-    return null
+
+    // Priority 2: sum all distinct durations across header lines (e.g. "Preparazione: 15 min | Cottura: 30 min")
+    val headerDurations = headerLines.flatMap { parseAllTimesInText(it) }
+    if (headerDurations.isNotEmpty()) {
+        return headerDurations.sum().coerceIn(5, 480)
+    }
+
+    // Priority 3: explicit "Tempo: ..." anywhere in headerBlock
+    val explicitTempo = Regex("""tempo\s*:\s*([^|\n]+)""", RegexOption.IGNORE_CASE)
+        .find(headerBlock)?.groupValues?.get(1)
+    if (explicitTempo != null) {
+        val times = parseAllTimesInText(explicitTempo)
+        if (times.isNotEmpty()) return times.sum().coerceIn(5, 480)
+    }
+    return 20
 }
 
 private fun normalizeCategory(raw: String): String {
@@ -766,6 +896,15 @@ fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
     for (i in 1 until lines.size) {
         val line = lines[i]
         val low = line.lowercase()
+        val isHeaderTimeLine = low.startsWith("porzioni:") || low.startsWith("tempo:") ||
+            low.startsWith("tempo ") || low.startsWith("cottura:") || low.startsWith("categoria:") ||
+            low.startsWith("tag:") || low.startsWith("tags:") ||
+            (low.startsWith("per ") && low.contains("min")) ||
+            (low.startsWith("preparazione:") && parseTimeFromText(line) != null)
+        if (isHeaderTimeLine) {
+            headerLines += line
+            continue
+        }
         if (Regex("""^#*\s*\*?\*?ingredienti""").containsMatchIn(low)) {
             mode = "ing"
             continue
@@ -779,13 +918,6 @@ fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
             if (extracted.isNotEmpty()) {
                 recipeNote = if (recipeNote.isEmpty()) extracted else "$recipeNote\n$extracted"
             }
-            continue
-        }
-        if (low.startsWith("porzioni:") || low.startsWith("tempo:") || low.startsWith("categoria:") ||
-            low.startsWith("tag:") || low.startsWith("tags:") ||
-            (low.startsWith("per ") && low.contains("min"))
-        ) {
-            headerLines += line
             continue
         }
 
@@ -824,13 +956,7 @@ fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
             .find(headerLower)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, 16)
         ?: 2
 
-    // Priority 1: explicit "Tempo: ..." label in header
-    val explicitTempoSegment = Regex("""tempo(?:\s+totale)?\s*:\s*([^|\n]+)""", RegexOption.IGNORE_CASE)
-        .find(headerBlock)?.groupValues?.get(1)
-    // Priority 2: any time expression in header lines (never in step text like "marina 30 min")
-    val timeMin = explicitTempoSegment?.let { parseTimeFromText(it) }
-        ?: headerLines.firstNotNullOfOrNull { parseTimeFromText(it) }
-        ?: 20
+    val timeMin = parseHeaderTotalTimeMin(headerBlock, headerLines)
 
     val explicitCategory = Regex(
         """categoria\s*:\s*(piatti\s+unici|piatto\s+unico|primi|primo|secondi|secondo|dolci|dolce|dessert|antipasti|antipasto|contorni|contorno|colazioni|colazione)""",
@@ -1069,7 +1195,7 @@ private fun formatMergedUnitAndAmounts(
 
 fun normalizeShoppingKey(name: String, unit: String): Pair<String, String> {
     val canon = canonicalShoppingUnit(unit)
-    return name.trim().lowercase() to unitMergeFamily(canon)
+    return normalizeForSearch(name) to unitMergeFamily(canon)
 }
 
 fun mergeShoppingItems(existing: List<ShoppingItem>, incoming: List<ShoppingItem>): List<ShoppingItem> {
@@ -1160,14 +1286,18 @@ fun findReopenedCheckedShoppingItems(
     return merged.filter { it.id in previouslyCheckedIds && !it.checked }.map { it.name }
 }
 
-fun normalizeAisleOverrideKey(name: String): String = name.trim().lowercase()
+fun normalizeAisleOverrideKey(name: String): String = normalizeForSearch(name)
 
 fun resolveShoppingAisle(
     name: String,
     overrides: Map<String, ShoppingAisle> = emptyMap()
 ): ShoppingAisle {
     val key = normalizeAisleOverrideKey(name)
-    return overrides[key] ?: inferShoppingAisle(name)
+    val direct = overrides[key]
+    if (direct != null) return direct
+    // Backward compatibility with any previously saved accented keys in prefs
+    val legacyMatch = overrides.entries.firstOrNull { normalizeAisleOverrideKey(it.key) == key }?.value
+    return legacyMatch ?: inferShoppingAisle(name)
 }
 
 fun inferShoppingAisle(name: String): ShoppingAisle {
@@ -1265,7 +1395,7 @@ fun suggestRecipesForTonight(
     if (recipes.isEmpty()) return emptyList()
     val pantryTerms = pantryQuery
         .split(",", ";", "\n")
-        .map { it.trim().lowercase() }
+        .map { normalizeForSearch(it) }
         .filter { it.length >= 2 }
 
     val candidates = recipes.filter { r ->
@@ -1278,8 +1408,8 @@ fun suggestRecipesForTonight(
             emptyList()
         } else {
             pantryTerms.filter { term ->
-                r.ingredients.any { it.name.lowercase().contains(term) } ||
-                    r.title.lowercase().contains(term)
+                r.ingredients.any { normalizeForSearch(it.name).contains(term) } ||
+                    normalizeForSearch(r.title).contains(term)
             }
         }
         if (pantryTerms.isNotEmpty() && matched.isEmpty()) {

@@ -771,4 +771,156 @@ class FogliaReliabilityTest {
         assertTrue(matchesRecipeSearch(pollo, "pollo curry"))
         assertTrue(matchesRecipeSearch(pollo, "   "))
     }
+
+    // --- Issue #63: Whole-word & singular/plural ingredient-step linking ---
+
+    @Test
+    fun parseStepLine_linksIngredientsWithoutFalsePositivesAndHandlesItalianPlurals() {
+        val ings = listOf(
+            Ingredient(amount = null, unit = "q.b.", name = "Pepe"),
+            Ingredient(amount = 2.0, unit = "", name = "Uova"),
+            Ingredient(amount = 300.0, unit = "g", name = "Patate"),
+            Ingredient(amount = 1.0, unit = "", name = "Cipolla"),
+            Ingredient(amount = 1.0, unit = "cucchiaio", name = "Succo di limone")
+        )
+
+        val stepPeperone = parseStepLine("Taglia il peperone e il peperoncino a striscioline.", ings)
+        assertFalse(0 in stepPeperone.ingIndices)
+
+        val stepPepe = parseStepLine("Aggiungi il pepe nero macinato fresco.", ings)
+        assertTrue(0 in stepPepe.ingIndices)
+
+        val stepPlurals = parseStepLine("Aggiungi un uovo, la patata a cubetti, le cipolle e il limone.", ings)
+        assertTrue(1 in stepPlurals.ingIndices) // Uova <-> uovo
+        assertTrue(2 in stepPlurals.ingIndices) // Patate <-> patata
+        assertTrue(3 in stepPlurals.ingIndices) // Cipolla <-> cipolle
+        assertTrue(4 in stepPlurals.ingIndices) // Succo di limone <-> limone
+    }
+
+    // --- Issue #64: Remapping checked ingredient indices after Quick Edit ---
+
+    @Test
+    fun remapCheckedIngredientsAfterEdit_followsRenamedOrderAndDropsRemoved() {
+        val oldIngs = listOf(
+            Ingredient(amount = 200.0, unit = "g", name = "Farina"),
+            Ingredient(amount = 100.0, unit = "g", name = "Zucchero"),
+            Ingredient(amount = 250.0, unit = "ml", name = "Latte")
+        )
+        // Checked: Latte (index 2) and Zucchero (index 1)
+        // New list removes Farina and swaps Latte before Zucchero
+        val newIngs = listOf(
+            Ingredient(amount = 250.0, unit = "ml", name = "Latte"),
+            Ingredient(amount = 100.0, unit = "g", name = "Zucchero")
+        )
+        val remapped = remapCheckedIngredientsAfterEdit(oldIngs, newIngs, setOf(1, 2))
+        assertEquals(setOf(0, 1), remapped)
+
+        // Removing a checked ingredient drops its check and never exceeds updated.size
+        val trimmed = listOf(Ingredient(amount = 250.0, unit = "ml", name = "Latte"))
+        val remappedTrimmed = remapCheckedIngredientsAfterEdit(oldIngs, trimmed, setOf(0, 1, 2))
+        assertEquals(setOf(0), remappedTrimmed)
+    }
+
+    // --- Issue #65: Sum prep + cook times in recipe header ---
+
+    @Test
+    fun parseLLMRecipe_sumsPrepAndCookTimeAndRespectsExplicitTotal() {
+        val rawTwoFields = """
+            # Torta di Mele
+            Tempo di preparazione: 15 min | Tempo di cottura: 30 min | Porzioni: 6
+
+            ## Ingredienti
+            - 200 g Farina
+
+            ## Preparazione
+            1. Mescola e inforna.
+        """.trimIndent()
+        assertEquals(45, parseLLMRecipe(rawTwoFields)!!.timeMin)
+
+        val rawPrepLine = """
+            # Torta di Mele
+            Preparazione: 15 min | Cottura: 30 min
+
+            ## Ingredienti
+            - 200 g Farina
+
+            ## Preparazione
+            1. Mescola e inforna.
+        """.trimIndent()
+        val parsedPrep = parseLLMRecipe(rawPrepLine)
+        assertNotNull(parsedPrep)
+        assertEquals(45, parsedPrep!!.timeMin)
+        assertEquals(1, parsedPrep.steps.size)
+
+        val rawExplicitTotal = """
+            # Torta di Mele
+            Tempo totale: 45 min (15 preparazione + 30 cottura)
+
+            ## Ingredienti
+            - 200 g Farina
+
+            ## Preparazione
+            1. Mescola e inforna.
+        """.trimIndent()
+        assertEquals(45, parseLLMRecipe(rawExplicitTotal)!!.timeMin)
+    }
+
+    // --- Issue #66: Accent-insensitive shopping merge, aisle override & Tonight ---
+
+    @Test
+    fun accentInsensitiveNormalization_worksForShoppingAislesAndTonight() {
+        val merged = mergeShoppingItems(
+            listOf(ShoppingItem(id = "1", name = "Caffè", amount = 100.0, unit = "g")),
+            listOf(ShoppingItem(id = "2", name = "Caffe", amount = 50.0, unit = "g"))
+        )
+        assertEquals(1, merged.size)
+        assertEquals(150.0, merged[0].amount!!, 0.01)
+
+        // Legacy accented override key still resolves unaccented name
+        val legacyOverrides = mapOf("caffè" to ShoppingAisle.ALTRO)
+        assertEquals(ShoppingAisle.ALTRO, resolveShoppingAisle("Caffe", legacyOverrides))
+
+        val raguRecipe = Recipe(
+            id = "ragu1",
+            title = "Ragù della Domenica",
+            ingredients = listOf(Ingredient(amount = 50.0, unit = "ml", name = "Caffè"))
+        )
+        val suggestions = suggestRecipesForTonight(listOf(raguRecipe), pantryQuery = "ragu, caffe")
+        assertEquals(1, suggestions.size)
+        assertEquals("ragu1", suggestions.first().recipe.id)
+    }
+
+    // --- Issue #67: Scaled amounts mixed fractions, decimals > 10 & g->kg / ml->l promotion ---
+
+    @Test
+    fun formatScaledAmountAndQuantity_supportsMixedFractionsDecimalsAndUnitPromotion() {
+        assertEquals("2½", formatScaledAmount(2.5, 1.0))
+        assertEquals("3¾", formatScaledAmount(3.75, 1.0))
+        assertEquals("⅛", formatScaledAmount(0.125, 1.0))
+        assertEquals("12,5", formatScaledAmount(12.5, 1.0))
+        assertFalse(formatScaledAmount(0.01, 1.0) == "0")
+
+        val flour = Ingredient(amount = 600.0, unit = "g", name = "Farina")
+        assertEquals("1,2 kg", formatIngredientQuantity(flour, 2.0))
+
+        val broth = Ingredient(amount = 750.0, unit = "ml", name = "Brodo")
+        assertEquals("1,5 l", formatIngredientQuantity(broth, 2.0))
+
+        val range = Ingredient(amount = 1000.0, maxAmount = 1500.0, unit = "g", name = "Patate")
+        assertEquals("1–1,5 kg", formatIngredientQuantity(range, 1.0))
+
+        // Markdown round-trip with promoted unit
+        val recipe = Recipe(
+            id = "rt1",
+            title = "Pane",
+            ingredients = listOf(Ingredient(amount = 1200.0, unit = "g", name = "Farina")),
+            steps = listOf(RecipeStep(text = "Impasta."))
+        )
+        val md = toFogliaMarkdown(recipe)
+        assertTrue(md.contains("1,2 kg Farina"))
+        val reimported = parseLLMRecipe(md)
+        assertNotNull(reimported)
+        assertEquals(1.2, reimported!!.ingredients.first().amount!!, 0.01)
+        assertEquals("kg", reimported.ingredients.first().unit)
+    }
 }

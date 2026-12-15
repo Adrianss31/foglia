@@ -22,6 +22,7 @@ import io.github.adrianss31.foglia.data.normalizeAisleOverrideKey
 import io.github.adrianss31.foglia.data.parseManualShoppingItem
 import io.github.adrianss31.foglia.data.reinsertRecipeSurgically
 import io.github.adrianss31.foglia.data.reinsertShoppingItemsSurgically
+import io.github.adrianss31.foglia.data.remapCheckedIngredientsAfterEdit
 import io.github.adrianss31.foglia.data.undoBackupImportSurgically
 import io.github.adrianss31.foglia.data.updatedServingsAfterRecipeEdit
 import io.github.adrianss31.foglia.timer.TimerManager
@@ -317,9 +318,23 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         val previous = _recipes.value.firstOrNull { it.id == updated.id }
         val next = _recipes.value.map { if (it.id == updated.id) updated else it }
         persistRecipes(next) {
+            var prefsChanged = false
             val nextServings = updatedServingsAfterRecipeEdit(_servingsMap.value, previous, updated)
             if (nextServings != _servingsMap.value) {
                 _servingsMap.value = nextServings
+                prefsChanged = true
+            }
+            val currentChecked = _checkedIngs.value[updated.id]
+            if (previous != null && currentChecked != null) {
+                val remapped = remapCheckedIngredientsAfterEdit(previous.ingredients, updated.ingredients, currentChecked)
+                if (remapped != currentChecked) {
+                    _checkedIngs.update { map ->
+                        if (remapped.isEmpty()) map - updated.id else map + (updated.id to remapped)
+                    }
+                    prefsChanged = true
+                }
+            }
+            if (prefsChanged) {
                 persistPrefs()
             }
             showSnackbar("Ricetta aggiornata")
