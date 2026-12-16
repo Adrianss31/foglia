@@ -77,7 +77,10 @@ import io.github.adrianss31.foglia.data.ALL_CATEGORIES
 import io.github.adrianss31.foglia.data.ActiveTimer
 import io.github.adrianss31.foglia.data.LibrarySortOrder
 import io.github.adrianss31.foglia.data.Recipe
+import io.github.adrianss31.foglia.data.collectNormalizedLibraryTags
 import io.github.adrianss31.foglia.data.matchesRecipeSearch
+import io.github.adrianss31.foglia.data.recipeHasNormalizedTag
+import io.github.adrianss31.foglia.data.sortRecipesByName
 import io.github.adrianss31.foglia.ui.theme.categoryColor
 import kotlinx.coroutines.flow.StateFlow
 
@@ -111,7 +114,7 @@ fun LibraryScreen(
     var showSortMenu by remember { mutableStateOf(false) }
 
     val availableTags = remember(recipes) {
-        recipes.flatMap { it.tags }.distinct().sorted()
+        collectNormalizedLibraryTags(recipes)
     }
 
     val visibleCategories = remember(recipes) {
@@ -127,13 +130,13 @@ fun LibraryScreen(
             if (onlyFavorites && !r.favorite) return@filter false
             if (selectedFilter == "fast" && r.timeMin > 20) return@filter false
             if (selectedFilter in ALL_CATEGORIES && r.category != selectedFilter) return@filter false
-            if (selectedTag != null && selectedTag !in r.tags) return@filter false
+            if (selectedTag != null && !recipeHasNormalizedTag(r, selectedTag!!)) return@filter false
             if (searchQuery.isNotBlank() && !matchesRecipeSearch(r, searchQuery)) return@filter false
             true
         }
         when (sortOrder) {
             LibrarySortOrder.RECENT -> base.sortedByDescending { it.createdAt }
-            LibrarySortOrder.NAME -> base.sortedBy { it.title.lowercase() }
+            LibrarySortOrder.NAME -> sortRecipesByName(base)
             LibrarySortOrder.TIME -> base.sortedBy { it.timeMin }
             LibrarySortOrder.LAST_COOKED -> base.sortedWith(
                 compareByDescending<Recipe> { it.lastCookedAt ?: Long.MIN_VALUE }
@@ -425,13 +428,13 @@ fun LibraryScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                availableTags.forEach { tag ->
+                availableTags.forEach { (tagKey, tagLabel) ->
                     FilterChip(
-                        selected = selectedTag == tag,
+                        selected = selectedTag == tagKey,
                         onClick = {
-                            selectedTag = if (selectedTag == tag) null else tag
+                            selectedTag = if (selectedTag == tagKey) null else tagKey
                         },
-                        label = { Text("#$tag", style = MaterialTheme.typography.labelSmall) },
+                        label = { Text("#$tagLabel", style = MaterialTheme.typography.labelSmall) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
                             selectedLabelColor = MaterialTheme.colorScheme.onTertiaryContainer

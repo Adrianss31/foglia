@@ -923,4 +923,104 @@ class FogliaReliabilityTest {
         assertEquals(1.2, reimported!!.ingredients.first().amount!!, 0.01)
         assertEquals("kg", reimported.ingredients.first().unit)
     }
+
+    // --- Issue #70: Accent/case-normalized Library name sort & tag deduplication ---
+
+    @Test
+    fun librarySortAndTags_normalizeAccentsAndCase() {
+        val recipes = listOf(
+            Recipe(id = "z", title = "Zuppa", tags = listOf("velocità", "Veloce")),
+            Recipe(id = "e", title = "Èclair al Cioccolato", tags = listOf("velocita", "veloce")),
+            Recipe(id = "f", title = "Focaccia", tags = listOf("veloce"))
+        )
+
+        val sorted = sortRecipesByName(recipes)
+        assertEquals(listOf("e", "f", "z"), sorted.map { it.id })
+
+        val tags = collectNormalizedLibraryTags(recipes)
+        assertEquals(listOf("veloce", "velocita"), tags.map { it.first })
+        assertTrue(recipeHasNormalizedTag(recipes[0], "velocita"))
+        assertTrue(recipeHasNormalizedTag(recipes[1], "velocita"))
+        assertTrue(recipeHasNormalizedTag(recipes[0], "veloce"))
+    }
+
+    // --- Issue #71: formatClock displays h:mm:ss from 1 hour up ---
+
+    @Test
+    fun formatClock_formatsHoursMinutesSecondsFromOneHourUp() {
+        assertEquals("00:00", formatClock(0))
+        assertEquals("59:59", formatClock(3599))
+        assertEquals("1:00:00", formatClock(3600))
+        assertEquals("2:05:00", formatClock(7500))
+    }
+
+    // --- Issue #72: +1m preserves paused state ---
+
+    @Test
+    fun applyAddMinute_preservesPausedStateAndExtendsRunningOrSnoozesExpired() {
+        val now = 5_000_000L
+        val paused = ActiveTimer(id = "p1", label = "Pasta", totalSec = 180, remainingSec = 180, running = false, finished = false, endAtEpochMs = null)
+        val pausedPlus = TimerManager.applyAddMinute(paused, now)
+        assertFalse(pausedPlus.running)
+        assertFalse(pausedPlus.finished)
+        assertEquals(240, pausedPlus.remainingSec)
+        assertNull(pausedPlus.endAtEpochMs)
+
+        val running = ActiveTimer(id = "r1", label = "Forno", totalSec = 600, remainingSec = 300, running = true, finished = false, endAtEpochMs = now + 300_000L)
+        val runningPlus = TimerManager.applyAddMinute(running, now)
+        assertTrue(runningPlus.running)
+        assertEquals(360, runningPlus.remainingSec)
+        assertEquals(now + 360_000L, runningPlus.endAtEpochMs)
+
+        val expired = ActiveTimer(id = "e1", label = "Sugo", totalSec = 300, remainingSec = 0, running = false, finished = true, endAtEpochMs = null)
+        val snoozed = TimerManager.applyAddMinute(expired, now)
+        assertTrue(snoozed.running)
+        assertFalse(snoozed.finished)
+        assertEquals(60, snoozed.remainingSec)
+    }
+
+    // --- Issue #73: Multiline notes Markdown round-trip ---
+
+    @Test
+    fun toFogliaMarkdown_multilineNotesRoundTripFaithfullyWithoutPhantomSteps() {
+        val recipe = Recipe(
+            id = "ml1",
+            title = "Focaccia Alta",
+            note = "Riga uno della nota\nRiga due con dettagli\nRiga tre finale",
+            ingredients = listOf(Ingredient(amount = 500.0, unit = "g", name = "Farina")),
+            steps = listOf(
+                RecipeStep(text = "Impasta gli ingredienti.", note = "Usa acqua fredda\nLavora per 10 minuti"),
+                RecipeStep(text = "Inforna fino a doratura.")
+            )
+        )
+        val md = toFogliaMarkdown(recipe, includeNotes = true)
+        val reimported = parseLLMRecipe(md)
+        assertNotNull(reimported)
+        assertEquals(recipe.note, reimported!!.note)
+        assertEquals(2, reimported.steps.size)
+        assertEquals("Usa acqua fredda\nLavora per 10 minuti", reimported.steps[0].note)
+        assertEquals("", reimported.steps[1].note)
+    }
+
+    // --- Issue #74: Explicit categories & synonyms ---
+
+    @Test
+    fun parseLLMRecipe_handlesExplicitCategoriesAndSynonyms() {
+        fun sampleWithCategory(cat: String) = """
+            # Ricetta Test
+            Porzioni: 2 | Tempo: 10 min | Categoria: $cat
+
+            ## Ingredienti
+            - 200 ml Acqua
+
+            ## Preparazione
+            1. Mescola bene.
+        """.trimIndent()
+
+        assertEquals("Antipasti", parseLLMRecipe(sampleWithCategory("Aperitivo"))!!.category)
+        assertEquals("Colazioni", parseLLMRecipe(sampleWithCategory("Merenda"))!!.category)
+        assertEquals("Bevande", parseLLMRecipe(sampleWithCategory("Bevande"))!!.category)
+        assertEquals("Zuppe", parseLLMRecipe(sampleWithCategory("Zuppe"))!!.category)
+        assertTrue("Zuppe" in ALL_CATEGORIES && "Bevande" in ALL_CATEGORIES)
+    }
 }

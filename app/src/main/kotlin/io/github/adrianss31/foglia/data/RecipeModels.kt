@@ -22,7 +22,9 @@ val ALL_CATEGORIES: List<String> = listOf(
     "Antipasti",
     "Contorni",
     "Piatti unici",
-    "Colazioni"
+    "Colazioni",
+    "Zuppe",
+    "Bevande"
 )
 
 val RECIPE_SOURCES: List<String> = listOf(
@@ -366,9 +368,16 @@ fun formatStepIngredientQuantity(ing: Ingredient, factor: Double, stepFraction: 
 
 fun formatClock(seconds: Int): String {
     val s = seconds.coerceAtLeast(0)
-    val m = s / 60
-    val r = s % 60
-    return "%02d:%02d".format(m, r)
+    return if (s >= 3600) {
+        val h = s / 3600
+        val m = (s % 3600) / 60
+        val r = s % 60
+        "%d:%02d:%02d".format(h, m, r)
+    } else {
+        val m = s / 60
+        val r = s % 60
+        "%02d:%02d".format(m, r)
+    }
 }
 
 fun formatDurationShort(seconds: Int): String {
@@ -391,6 +400,39 @@ fun normalizeForSearch(text: String): String {
     if (text.isBlank()) return ""
     val decomposed = Normalizer.normalize(text.trim(), Normalizer.Form.NFD)
     return DIACRITICS_REGEX.replace(decomposed, "").lowercase()
+}
+
+fun sortRecipesByName(recipes: List<Recipe>): List<Recipe> {
+    return recipes.sortedWith(
+        compareBy<Recipe> { normalizeForSearch(it.title) }.thenBy { it.title }
+    )
+}
+
+/**
+ * Groups all tags across [recipes] by normalized key (`normalizeForSearch`), returning
+ * `(normalizedKey, displayLabel)` pairs sorted alphabetically without accent/case duplicates.
+ */
+fun collectNormalizedLibraryTags(recipes: List<Recipe>): List<Pair<String, String>> {
+    val countsByKey = linkedMapOf<String, LinkedHashMap<String, Int>>()
+    for (r in recipes) {
+        for (rawTag in r.tags) {
+            val trimmed = rawTag.trim()
+            val key = normalizeForSearch(trimmed)
+            if (key.isEmpty()) continue
+            val variants = countsByKey.getOrPut(key) { linkedMapOf() }
+            variants[trimmed] = (variants[trimmed] ?: 0) + 1
+        }
+    }
+    return countsByKey.entries
+        .map { (key, variants) ->
+            val bestLabel = variants.entries.maxByOrNull { it.value }?.key ?: key
+            key to bestLabel
+        }
+        .sortedBy { it.first }
+}
+
+fun recipeHasNormalizedTag(recipe: Recipe, normalizedTagKey: String): Boolean {
+    return recipe.tags.any { normalizeForSearch(it) == normalizedTagKey }
 }
 
 fun matchesRecipeSearch(recipe: Recipe, query: String): Boolean {
@@ -863,16 +905,18 @@ private fun parseHeaderTotalTimeMin(headerBlock: String, headerLines: List<Strin
     return 20
 }
 
-private fun normalizeCategory(raw: String): String {
-    return when (raw.trim().lowercase()) {
-        "primi", "primo" -> "Primi"
-        "secondi", "secondo" -> "Secondi"
-        "dolci", "dolce", "dessert" -> "Dolci"
-        "antipasti", "antipasto", "aperitivo" -> "Antipasti"
-        "contorni", "contorno" -> "Contorni"
-        "piatti unici", "piatto unico" -> "Piatti unici"
-        "colazioni", "colazione", "merenda" -> "Colazioni"
-        else -> "Primi"
+internal fun normalizeCategoryOrNull(raw: String): String? {
+    return when (normalizeForSearch(raw)) {
+        "primi", "primo", "pasta", "risotti", "risotto" -> "Primi"
+        "secondi", "secondo", "carne", "pesce" -> "Secondi"
+        "dolci", "dolce", "dessert", "pasticceria" -> "Dolci"
+        "antipasti", "antipasto", "aperitivo", "aperitivi", "finger food", "salse", "salsa" -> "Antipasti"
+        "contorni", "contorno", "insalate", "insalata" -> "Contorni"
+        "piatti unici", "piatto unico", "lievitati", "lievitato", "pizza", "pizze", "pane", "focacce" -> "Piatti unici"
+        "colazioni", "colazione", "merenda", "merende", "brunch" -> "Colazioni"
+        "zuppe", "zuppa", "minestre", "minestra", "vellutate", "vellutata", "zuppe e vellutate" -> "Zuppe"
+        "bevande", "bevanda", "drink", "cocktail", "smoothie", "frullati", "frullato", "tisane", "tisana", "infusi" -> "Bevande"
+        else -> null
     }
 }
 
@@ -885,12 +929,14 @@ fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
 
     var mode = "header"
     var recipeNote = ""
+    var inRecipeNoteBlock = false
     val headerLines = mutableListOf<String>()
     val rawIngredients = mutableListOf<String>()
     val ignoredSubheaders = mutableListOf<String>()
     val rawSteps = mutableListOf<Pair<String, String>>() // (rawStepLine, stepNote)
 
     val recipeNoteRegex = Regex("""^>\s*\*?\*?nota\s*:\*?\*?\s*(.+)$""", RegexOption.IGNORE_CASE)
+    val recipeNoteContRegex = Regex("""^>\s*(.+)$""")
     val stepNoteRegex = Regex("""^[_*]*nota\s*:\s*(.+?)[_*]*$""", RegexOption.IGNORE_CASE)
 
     for (i in 1 until lines.size) {
@@ -902,14 +948,17 @@ fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
             (low.startsWith("per ") && low.contains("min")) ||
             (low.startsWith("preparazione:") && parseTimeFromText(line) != null)
         if (isHeaderTimeLine) {
+            inRecipeNoteBlock = false
             headerLines += line
             continue
         }
         if (Regex("""^#*\s*\*?\*?ingredienti""").containsMatchIn(low)) {
+            inRecipeNoteBlock = false
             mode = "ing"
             continue
         }
         if (Regex("""^#*\s*\*?\*?(preparazione|procedimento|istruzioni|passaggi)""").containsMatchIn(low)) {
+            inRecipeNoteBlock = false
             mode = "step"
             continue
         }
@@ -918,7 +967,20 @@ fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
             if (extracted.isNotEmpty()) {
                 recipeNote = if (recipeNote.isEmpty()) extracted else "$recipeNote\n$extracted"
             }
+            inRecipeNoteBlock = true
             continue
+        }
+        if (inRecipeNoteBlock) {
+            val contMatch = recipeNoteContRegex.matchEntire(line)
+            if (contMatch != null) {
+                val extracted = contMatch.groupValues[1].trim()
+                if (extracted.isNotEmpty()) {
+                    recipeNote = if (recipeNote.isEmpty()) extracted else "$recipeNote\n$extracted"
+                }
+                continue
+            } else {
+                inRecipeNoteBlock = false
+            }
         }
 
         if (mode == "ing" || (Regex("""^[-*•]""").containsMatchIn(line) && mode != "step")) {
@@ -958,10 +1020,8 @@ fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
 
     val timeMin = parseHeaderTotalTimeMin(headerBlock, headerLines)
 
-    val explicitCategory = Regex(
-        """categoria\s*:\s*(piatti\s+unici|piatto\s+unico|primi|primo|secondi|secondo|dolci|dolce|dessert|antipasti|antipasto|contorni|contorno|colazioni|colazione)""",
-        RegexOption.IGNORE_CASE
-    ).find(headerBlock)?.groupValues?.get(1)?.let { normalizeCategory(it) }
+    val explicitCategory = Regex("""categoria\s*:\s*([^|\n]+)""", RegexOption.IGNORE_CASE)
+        .find(headerBlock)?.groupValues?.get(1)?.let { normalizeCategoryOrNull(it) }
 
     val parsedTags = Regex("""tags?\s*:\s*([^|\n]+)""", RegexOption.IGNORE_CASE)
         .find(headerBlock)?.groupValues?.get(1)
@@ -979,6 +1039,8 @@ fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
 
     val titleAndIngLower = (title + " " + ingredients.joinToString(" ") { it.name }).lowercase()
     val inferredCat = explicitCategory ?: when {
+        Regex("""smoothie|cocktail|frullat|tisana|infuso|limonata|spritz|bevanda""").containsMatchIn(titleAndIngLower) -> "Bevande"
+        Regex("""zuppa|vellutata|minestra|minestrone|crema di """).containsMatchIn(titleAndIngLower) -> "Zuppe"
         Regex("""pancake|porridge|granola|brioche|colazione|french toast|muffin""").containsMatchIn(titleAndIngLower) -> "Colazioni"
         Regex("""torta|dolce|biscott|cioccolat|tiramis|mousse|crostata|budino|cheesecake""").containsMatchIn(titleAndIngLower) -> "Dolci"
         Regex("""bruschett|tartare|hummus|focaccia|antipast|crostin|finger""").containsMatchIn(titleAndIngLower) -> "Antipasti"
@@ -1075,7 +1137,11 @@ fun toFogliaMarkdown(recipe: Recipe, includeNotes: Boolean = false): String {
     sb.appendLine()
 
     if (includeNotes && recipe.note.isNotBlank()) {
-        sb.appendLine("> Nota: ${recipe.note}")
+        val noteLines = recipe.note.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        noteLines.forEachIndexed { nIdx, line ->
+            if (nIdx == 0) sb.appendLine("> Nota: $line")
+            else sb.appendLine("> $line")
+        }
         sb.appendLine()
     }
 
@@ -1097,7 +1163,9 @@ fun toFogliaMarkdown(recipe: Recipe, includeNotes: Boolean = false): String {
         }
         sb.appendLine("${idx + 1}. ${step.text}$timerSuffix")
         if (includeNotes && step.note.isNotBlank()) {
-            sb.appendLine("   _Nota: ${step.note}_")
+            step.note.lines().map { it.trim() }.filter { it.isNotEmpty() }.forEach { noteLine ->
+                sb.appendLine("   _Nota: ${noteLine}_")
+            }
         }
     }
     return sb.toString().trimEnd()

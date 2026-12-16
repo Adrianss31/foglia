@@ -99,24 +99,46 @@ object TimerManager {
         syncService(context.applicationContext)
     }
 
+    internal fun applyAddMinute(t: ActiveTimer, now: Long): ActiveTimer {
+        return when {
+            t.finished -> {
+                // Explicit 1-minute snooze on an expired timer
+                val nextRem = 60
+                t.copy(
+                    remainingSec = nextRem,
+                    totalSec = maxOf(t.totalSec, nextRem),
+                    running = true,
+                    finished = false,
+                    endAtEpochMs = now + nextRem * 1000L,
+                    promptDismissed = false
+                )
+            }
+            t.running -> {
+                val nextRem = computeRemainingSec(t, now) + 60
+                t.copy(
+                    remainingSec = nextRem,
+                    totalSec = maxOf(t.totalSec, nextRem),
+                    endAtEpochMs = now + nextRem * 1000L
+                )
+            }
+            else -> {
+                // Preserve paused state: add 60 seconds without auto-resuming
+                val nextRem = t.remainingSec + 60
+                t.copy(
+                    remainingSec = nextRem,
+                    totalSec = maxOf(t.totalSec, nextRem),
+                    running = false,
+                    endAtEpochMs = null
+                )
+            }
+        }
+    }
+
     fun addMinute(context: Context, id: String) {
         ensureInitialized(context)
         val now = System.currentTimeMillis()
         _timers.update { list ->
-            list.map { t ->
-                if (t.id == id) {
-                    val baseRem = if (t.running && !t.finished) computeRemainingSec(t, now) else t.remainingSec
-                    val nextRem = baseRem + 60
-                    t.copy(
-                        remainingSec = nextRem,
-                        totalSec = maxOf(t.totalSec, nextRem),
-                        running = true,
-                        finished = false,
-                        endAtEpochMs = now + nextRem * 1000L,
-                        promptDismissed = false
-                    )
-                } else t
-            }
+            list.map { t -> if (t.id == id) applyAddMinute(t, now) else t }
         }
         persist()
         syncService(context.applicationContext)

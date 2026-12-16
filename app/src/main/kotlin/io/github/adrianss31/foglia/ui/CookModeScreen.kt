@@ -242,18 +242,21 @@ fun CookModeScreen(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> {
-                    val idx = pagerState.currentPage.coerceIn(0, (recipe.steps.size - 1).coerceAtLeast(0))
-                    val st = recipe.steps.getOrNull(idx)
-                    if (st != null) {
-                        val factorNow = currentServings.toDouble() / recipe.baseServings.coerceAtLeast(1)
-                        CookSessionNotification.showOrUpdate(
-                            context = context,
-                            recipeId = recipe.id,
-                            recipeTitle = recipe.title,
-                            stepIndex = idx,
-                            totalSteps = recipe.steps.size,
-                            stepText = scaleStepText(st.text, factorNow, recipe.ingredients)
-                        )
+                    val isRotating = (context as? Activity)?.isChangingConfigurations == true
+                    if (!isRotating) {
+                        val idx = pagerState.currentPage.coerceIn(0, (recipe.steps.size - 1).coerceAtLeast(0))
+                        val st = recipe.steps.getOrNull(idx)
+                        if (st != null) {
+                            val factorNow = currentServings.toDouble() / recipe.baseServings.coerceAtLeast(1)
+                            CookSessionNotification.showOrUpdate(
+                                context = context,
+                                recipeId = recipe.id,
+                                recipeTitle = recipe.title,
+                                stepIndex = idx,
+                                totalSteps = recipe.steps.size,
+                                stepText = scaleStepText(st.text, factorNow, recipe.ingredients)
+                            )
+                        }
                     }
                 }
                 Lifecycle.Event.ON_START -> {
