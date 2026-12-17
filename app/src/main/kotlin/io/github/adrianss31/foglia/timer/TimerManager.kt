@@ -51,15 +51,28 @@ object TimerManager {
         ensureInitialized(context)
     }
 
+    internal fun findDuplicateActiveStepTimer(
+        timers: List<ActiveTimer>,
+        recipeId: String?,
+        stepIndex: Int?,
+        totalSec: Int
+    ): ActiveTimer? {
+        if (recipeId == null || stepIndex == null) return null
+        return timers.firstOrNull { !it.finished && it.recipeId == recipeId && it.stepIndex == stepIndex && it.totalSec == totalSec }
+    }
+
     fun startTimer(
         context: Context,
         seconds: Int,
         label: String,
         recipeId: String? = null,
         stepIndex: Int? = null
-    ) {
+    ): Boolean {
         ensureInitialized(context)
         val safeSec = seconds.coerceAtLeast(1)
+        if (findDuplicateActiveStepTimer(_timers.value, recipeId, stepIndex, safeSec) != null) {
+            return false
+        }
         val now = System.currentTimeMillis()
         val id = "t_${now}_${(100..999).random()}"
         val timer = ActiveTimer(
@@ -77,6 +90,7 @@ object TimerManager {
         _timers.update { listOf(timer) + it }
         persist()
         syncService(context.applicationContext)
+        return true
     }
 
     fun toggleTimer(context: Context, id: String) {

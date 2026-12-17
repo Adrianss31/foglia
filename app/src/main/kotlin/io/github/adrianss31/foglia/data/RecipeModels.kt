@@ -252,6 +252,29 @@ fun formatScaledAmount(amount: Double?, factor: Double, allowFractions: Boolean 
     }
 }
 
+fun formatExactAmount(amount: Double?): String {
+    if (amount == null || amount.isNaN()) return ""
+    if (amount == amount.toLong().toDouble()) {
+        return amount.toLong().toString()
+    }
+    // Preserve full precision up to 4 decimals without trailing zeros, using Italian comma
+    val formatted = String.format(java.util.Locale.US, "%.4f", amount)
+        .trimEnd('0')
+        .trimEnd('.')
+    return formatted.replace('.', ',')
+}
+
+fun formatExactIngredientLine(ing: Ingredient): String {
+    val minStr = formatExactAmount(ing.amount)
+    val maxStr = formatExactAmount(ing.maxAmount)
+    val amountPart = when {
+        minStr.isNotEmpty() && maxStr.isNotEmpty() -> "$minStr-$maxStr"
+        minStr.isNotEmpty() -> minStr
+        else -> ""
+    }
+    return listOf(amountPart, ing.unit, ing.name).filter { it.isNotBlank() }.joinToString(" ")
+}
+
 fun formatIngredientQuantity(ing: Ingredient, factor: Double = 1.0): String {
     val scaledMin = ing.amount?.times(factor)
     val scaledMax = ing.maxAmount?.times(factor)
@@ -566,8 +589,18 @@ private val ING_REGEX = Regex(
 private val QB_PREFIX_REGEX = Regex("""^(?:q\.?\s*b\.?|quanto\s+basta)\s+(?:di\s+)?(.+)$""", RegexOption.IGNORE_CASE)
 private val QB_SUFFIX_REGEX = Regex("""^(.+?)\s*(?:,\s*|\s+)(?:q\.?\s*b\.?|quanto\s+basta)\.?$""", RegexOption.IGNORE_CASE)
 
+private val BRACKET_RANGE_TIMER_REGEX = Regex(
+    """\[timer:\s*(\d+)\s*(?:[-–—]|a|e)\s*(\d+)\s*(ore|ora|h|minuti|minuto|min|secondi|secondo|sec)\]""",
+    RegexOption.IGNORE_CASE
+)
+
 private val BRACKET_TIMER_REGEX = Regex(
     """\[timer:\s*(?:(\d+)\s*(?:ore|ora|h\b)(?:\s*(?:e\s*)?(\d+)\s*(?:minuti|minuto|min|m\b))?(?:\s*(?:e\s*)?(\d+)\s*(?:secondi|secondo|sec|s\b))?|(\d+)\s*(minuti|minuto|min)(?:\s*(?:e\s*)?(\d+)\s*(?:secondi|secondo|sec|s\b))?|(\d+)\s*(secondi|secondo|sec))\]""",
+    RegexOption.IGNORE_CASE
+)
+
+private val NATURAL_RANGE_TIMER_REGEX = Regex(
+    """(?:tra\s+)?(\d+)\s*(?:[-–—]|e)\s*(\d+)\s*(ore|ora|h\b|minuti|minuto|min\b|secondi|secondo|sec\b)""",
     RegexOption.IGNORE_CASE
 )
 
@@ -575,6 +608,15 @@ private val NATURAL_TIMER_REGEX = Regex(
     """(?:(\d+)\s*(?:ore|ora|h\b)(?:\s*(?:e\s*)?(\d+)\s*(?:minuti|minuto|min|m\b))?(?:\s*(?:e\s*)?(\d+)\s*(?:secondi|secondo|sec\b))?|(\d+)\s*(?:minuti|minuto|min\b)(?:\s*(?:e\s*)?(\d+)\s*(?:secondi|secondo|sec\b))?|(\d+)\s*(?:secondi|secondo|sec\b))""",
     RegexOption.IGNORE_CASE
 )
+
+private fun durationToSeconds(value: Int, unit: String): Int {
+    val low = unit.lowercase()
+    return when {
+        low.startsWith("or") || low == "h" -> value * 3600
+        low.startsWith("sec") -> value
+        else -> value * 60
+    }
+}
 
 private fun parseFractionToken(raw: String): Double? {
     val s = raw.trim()
@@ -790,31 +832,59 @@ fun rebuildStepsPreservingNotes(
 fun parseStepLine(rawLine: String, ingredients: List<Ingredient>, existingNote: String = ""): RecipeStep {
     var cleanStep = rawLine.replace(Regex("""^\d+[.)]\s*"""), "").replace("**", "").trim()
     val durations = mutableListOf<Int>()
+    val bracketRangeMatches = BRACKET_RANGE_TIMER_REGEX.findAll(cleanStep).toList()
     val bracketMatches = BRACKET_TIMER_REGEX.findAll(cleanStep).toList()
-    if (bracketMatches.isNotEmpty()) {
-        for (m in bracketMatches) {
-            val hours = m.groupValues[1].toIntOrNull()
-            val minsOnly = m.groupValues[4].toIntOrNull()
-            val secsOnly = m.groupValues[7].toIntOrNull()
-            val totalSec = when {
-                hours != null -> {
-                    val mins = m.groupValues[2].toIntOrNull() ?: 0
-                    val secs = m.groupValues[3].toIntOrNull() ?: 0
-                    hours * 3600 + mins * 60 + secs
+    if (bracketRangeMatches.isNotEmpty() || bracketMatches.isNotEmpty()) {
+        // Combine bracket range and single bracket matches in text order
+        val allBracket = (bracketRangeMatches.map { it.range.first to ("range" to it) } +
+            bracketMatches.map { it.range.first to ("single" to it) })
+            .sortedBy { it.first }
+        for ((_, pair) in allBracket) {
+            val (kind, m) = pair
+            if (kind == "range") {
+                val minVal = m.groupValues[1].toIntOrNull()
+                val unit = m.groupValues[3]
+                if (minVal != null && minVal > 0) {
+                    durations += durationToSeconds(minVal, unit)
                 }
-                minsOnly != null -> {
-                    val secs = m.groupValues[6].toIntOrNull() ?: 0
-                    minsOnly * 60 + secs
+            } else {
+                val hours = m.groupValues[1].toIntOrNull()
+                val minsOnly = m.groupValues[4].toIntOrNull()
+                val secsOnly = m.groupValues[7].toIntOrNull()
+                val totalSec = when {
+                    hours != null -> {
+                        val mins = m.groupValues[2].toIntOrNull() ?: 0
+                        val secs = m.groupValues[3].toIntOrNull() ?: 0
+                        hours * 3600 + mins * 60 + secs
+                    }
+                    minsOnly != null -> {
+                        val secs = m.groupValues[6].toIntOrNull() ?: 0
+                        minsOnly * 60 + secs
+                    }
+                    secsOnly != null -> secsOnly
+                    else -> 0
                 }
-                secsOnly != null -> secsOnly
-                else -> 0
+                if (totalSec > 0) durations += totalSec
             }
-            if (totalSec > 0) durations += totalSec
             cleanStep = cleanStep.replace(m.value, "")
         }
         cleanStep = cleanStep.replace(Regex("""\s{2,}"""), " ").trim()
     } else {
+        // Recognize natural duration ranges first (use lower bound so user checks early in the kitchen)
+        val rangeMatches = NATURAL_RANGE_TIMER_REGEX.findAll(cleanStep).toList()
+        val coveredRanges = rangeMatches.map { it.range }
+        val naturalItems = mutableListOf<Pair<Int, Int>>() // (startPos, durationSec)
+        for (rm in rangeMatches) {
+            val minVal = rm.groupValues[1].toIntOrNull()
+            val unit = rm.groupValues[3]
+            if (minVal != null && minVal > 0) {
+                naturalItems += rm.range.first to durationToSeconds(minVal, unit)
+            }
+        }
         for (natMatch in NATURAL_TIMER_REGEX.findAll(cleanStep)) {
+            if (coveredRanges.any { r -> natMatch.range.first >= r.first && natMatch.range.last <= r.last }) {
+                continue
+            }
             val hours = natMatch.groupValues[1].toIntOrNull()
             val minsOnly = natMatch.groupValues[4].toIntOrNull()
             val secsOnly = natMatch.groupValues[6].toIntOrNull()
@@ -831,8 +901,9 @@ fun parseStepLine(rawLine: String, ingredients: List<Ingredient>, existingNote: 
                 secsOnly != null -> secsOnly
                 else -> 0
             }
-            if (totalSec > 0) durations += totalSec
+            if (totalSec > 0) naturalItems += natMatch.range.first to totalSec
         }
+        naturalItems.sortedBy { it.first }.forEach { durations += it.second }
     }
 
     val linked = mutableListOf<Int>()
@@ -1215,14 +1286,16 @@ fun canonicalShoppingUnit(unit: String): String {
 }
 
 private fun unitMergeFamily(canonUnit: String): String = when (canonUnit) {
-    "g", "kg" -> "mass"
+    "mg", "g", "kg" -> "mass"
     "ml", "cl", "dl", "l" -> "volume"
+    "", "pz" -> "count"
     else -> canonUnit
 }
 
 private fun toFamilyBase(amount: Double?, canonUnit: String): Double? {
     if (amount == null) return null
     return when (canonUnit) {
+        "mg" -> amount / 1000.0
         "kg" -> amount * 1000.0
         "cl" -> amount * 10.0
         "dl" -> amount * 100.0
@@ -1251,6 +1324,9 @@ private fun formatMergedUnitAndAmounts(
             Triple(baseAmount, baseMax, "ml")
         }
     }
+    if (family == "count") {
+        return Triple(baseAmount, baseMax, "")
+    }
     val displayUnit = when {
         fallbackUnit == "cucchiai" && baseAmount != null && abs(baseAmount - 1.0) < 0.01 && baseMax == null -> "cucchiaio"
         fallbackUnit == "cucchiaini" && baseAmount != null && abs(baseAmount - 1.0) < 0.01 && baseMax == null -> "cucchiaino"
@@ -1271,13 +1347,28 @@ fun mergeShoppingItems(existing: List<ShoppingItem>, incoming: List<ShoppingItem
     for (item in incoming) {
         val incomingCanon = canonicalShoppingUnit(item.unit)
         val key = normalizeShoppingKey(item.name, item.unit)
-        val idx = result.indexOfFirst { normalizeShoppingKey(it.name, it.unit) == key }
+        val normName = key.first
+
+        // Exact (name, family) match first; otherwise let quantified items absorb q.b. (in either order)
+        val idx = result.indexOfFirst { normalizeShoppingKey(it.name, it.unit) == key }.takeIf { it >= 0 }
+            ?: if (incomingCanon == "q.b.") {
+                result.indexOfFirst { normalizeForSearch(it.name) == normName }
+            } else {
+                result.indexOfFirst { normalizeForSearch(it.name) == normName && canonicalShoppingUnit(it.unit) == "q.b." }
+            }
+
         if (idx >= 0) {
             val prev = result[idx]
             val prevCanon = canonicalShoppingUnit(prev.unit)
-            val family = unitMergeFamily(prevCanon)
-            val prevAmt = toFamilyBase(prev.amount, prevCanon)
-            val prevMax = toFamilyBase(prev.maxAmount, prevCanon)
+            // Case A: incoming is q.b. and existing already has a quantity -> keep existing quantity & checked state
+            if (incomingCanon == "q.b." && prevCanon != "q.b.") {
+                continue
+            }
+            // Case B: existing is q.b. and incoming has a real quantity -> upgrade to quantified item
+            val effectivePrevCanon = if (prevCanon == "q.b.") incomingCanon else prevCanon
+            val family = unitMergeFamily(effectivePrevCanon)
+            val prevAmt = if (prevCanon == "q.b.") null else toFamilyBase(prev.amount, prevCanon)
+            val prevMax = if (prevCanon == "q.b.") null else toFamilyBase(prev.maxAmount, prevCanon)
             val incAmt = toFamilyBase(item.amount, incomingCanon)
             val incMax = toFamilyBase(item.maxAmount, incomingCanon)
 
@@ -1295,11 +1386,9 @@ fun mergeShoppingItems(existing: List<ShoppingItem>, incoming: List<ShoppingItem
                 mergedBaseAmount,
                 mergedBaseMax,
                 family,
-                prevCanon.ifBlank { incomingCanon }
+                effectivePrevCanon.ifBlank { incomingCanon }
             )
             val addedPositiveQuantity = (incAmt != null && incAmt > 0.0) || (incMax != null && incMax > 0.0)
-            // Keep checked=true if an already-bought item receives no additional quantity (e.g. q.b. duplicate);
-            // otherwise uncheck it because more quantity is needed (caller signals this explicitly via snackbar).
             val nextChecked = if (prev.checked && !addedPositiveQuantity) true else false
             result[idx] = prev.copy(
                 amount = finalAmount,

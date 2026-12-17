@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import java.io.IOException
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -262,8 +263,11 @@ fun FogliaApp(
     ) { uri ->
         if (uri != null) {
             runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(viewModel.exportBackupJson().toByteArray())
+                val out = context.contentResolver.openOutputStream(uri)
+                    ?: throw IOException("Impossibile aprire il file di destinazione")
+                out.use { stream ->
+                    stream.write(viewModel.exportBackupJson().toByteArray(Charsets.UTF_8))
+                    stream.flush()
                 }
                 viewModel.showSnackbar("Backup salvato (${recipes.size} ricette)")
             }.onFailure {
@@ -277,8 +281,14 @@ fun FogliaApp(
     ) { uri ->
         if (uri != null) {
             runCatching {
-                val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                if (!raw.isNullOrBlank()) viewModel.prepareBackupImport(raw)
+                val input = context.contentResolver.openInputStream(uri)
+                    ?: throw IOException("Impossibile aprire il file selezionato")
+                val raw = input.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                if (raw.isBlank()) {
+                    viewModel.showSnackbar("File vuoto o non valido")
+                } else {
+                    viewModel.prepareBackupImport(raw)
+                }
             }.onFailure {
                 viewModel.showSnackbar("Impossibile leggere il file")
             }

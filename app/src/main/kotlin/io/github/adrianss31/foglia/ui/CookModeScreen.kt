@@ -71,6 +71,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -146,8 +147,8 @@ fun CookModeScreen(
     val config = LocalConfiguration.current
     val isWideStage = config.screenWidthDp >= 600
 
-    var wakelockOn by remember { mutableStateOf(true) }
-    var showRecipeNote by remember { mutableStateOf(false) }
+    var wakelockOn by rememberSaveable(recipe.id) { mutableStateOf(true) }
+    var showRecipeNote by rememberSaveable(recipe.id) { mutableStateOf(false) }
     var ttsStatus by remember { mutableStateOf(TtsAvailability.INITIALIZING) }
     var showTtsInfoDialog by remember { mutableStateOf(false) }
     var isSpeaking by remember { mutableStateOf(false) }
@@ -637,8 +638,10 @@ fun CookModeScreen(
                             pageIdx = pageIdx,
                             factor = factor,
                             checkedIndices = checkedIndices,
+                            timers = timers,
                             onToggleIngredient = onToggleIngredient,
-                            onStartTimer = onStartTimer
+                            onStartTimer = onStartTimer,
+                            onToggleTimer = onToggleTimer
                         )
                     }
                 }
@@ -666,8 +669,10 @@ fun CookModeScreen(
                             pageIdx = pageIdx,
                             factor = factor,
                             checkedIndices = checkedIndices,
+                            timers = timers,
                             onToggleIngredient = onToggleIngredient,
-                            onStartTimer = onStartTimer
+                            onStartTimer = onStartTimer,
+                            onToggleTimer = onToggleTimer
                         )
                     }
                 }
@@ -871,8 +876,10 @@ private fun CookStepIngredientsAndTimers(
     pageIdx: Int,
     factor: Double,
     checkedIndices: Set<Int>,
+    timers: List<ActiveTimer>,
     onToggleIngredient: (Int) -> Unit,
-    onStartTimer: (Int, String, Int) -> Unit
+    onStartTimer: (Int, String, Int) -> Unit,
+    onToggleTimer: (String) -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
 
@@ -929,14 +936,21 @@ private fun CookStepIngredientsAndTimers(
                     timerSubIndex = tIdx,
                     totalStepTimers = stepTimers.size
                 )
+                val activeTimer = timers.firstOrNull {
+                    !it.finished && it.recipeId == recipe.id && it.stepIndex == pageIdx && it.totalSec == sec
+                }
                 Button(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onStartTimer(sec, timerLabel, pageIdx)
+                        if (activeTimer != null) {
+                            onToggleTimer(activeTimer.id)
+                        } else {
+                            onStartTimer(sec, timerLabel, pageIdx)
+                        }
                     },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.tertiary,
-                        contentColor = MaterialTheme.colorScheme.onTertiary
+                        containerColor = if (activeTimer != null) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.tertiary,
+                        contentColor = if (activeTimer != null) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onTertiary
                     ),
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.height(54.dp)
@@ -944,7 +958,11 @@ private fun CookStepIngredientsAndTimers(
                     Icon(Icons.Rounded.Timer, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        "Timer ${formatDurationShort(sec)}",
+                        text = when {
+                            activeTimer == null -> "Timer ${formatDurationShort(sec)}"
+                            activeTimer.running -> "In corso · ${formatClock(activeTimer.remainingSec)}"
+                            else -> "In pausa · ${formatClock(activeTimer.remainingSec)}"
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )

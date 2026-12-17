@@ -1023,4 +1023,117 @@ class FogliaReliabilityTest {
         assertEquals("Zuppe", parseLLMRecipe(sampleWithCategory("Zuppe"))!!.category)
         assertTrue("Zuppe" in ALL_CATEGORIES && "Bevande" in ALL_CATEGORIES)
     }
+
+    // --- Issue #75: Shopping merge for q.b., unitless/pz, and mg <-> g ---
+
+    @Test
+    fun mergeShoppingItems_mergesQbUnitlessPzAndMilligrams() {
+        // 1) q.b. + quantified (both orders) -> single quantified item
+        val qbThenQuant = mergeShoppingItems(
+            listOf(ShoppingItem(id = "1", name = "Sale", amount = null, unit = "q.b.", checked = true)),
+            listOf(ShoppingItem(id = "2", name = "Sale", amount = 10.0, unit = "g"))
+        )
+        assertEquals(1, qbThenQuant.size)
+        assertEquals(10.0, qbThenQuant[0].amount!!, 0.01)
+        assertEquals("g", qbThenQuant[0].unit)
+        assertFalse(qbThenQuant[0].checked)
+
+        val quantThenQb = mergeShoppingItems(
+            listOf(ShoppingItem(id = "1", name = "Sale", amount = 10.0, unit = "g", checked = true)),
+            listOf(ShoppingItem(id = "2", name = "Sale", amount = null, unit = "q.b."))
+        )
+        assertEquals(1, quantThenQb.size)
+        assertEquals(10.0, quantThenQb[0].amount!!, 0.01)
+        assertEquals("g", quantThenQb[0].unit)
+        assertTrue(quantThenQb[0].checked)
+
+        // 2) unitless + pz -> single count item
+        val countMerged = mergeShoppingItems(
+            listOf(ShoppingItem(id = "1", name = "Limoni", amount = 2.0, unit = "")),
+            listOf(ShoppingItem(id = "2", name = "Limoni", amount = 3.0, unit = "pz"))
+        )
+        assertEquals(1, countMerged.size)
+        assertEquals(5.0, countMerged[0].amount!!, 0.01)
+        assertEquals("", countMerged[0].unit)
+
+        // 3) mg + g -> single mass item in g
+        val mgMerged = mergeShoppingItems(
+            listOf(ShoppingItem(id = "1", name = "Lievito", amount = 500.0, unit = "mg")),
+            listOf(ShoppingItem(id = "2", name = "Lievito", amount = 1.0, unit = "g"))
+        )
+        assertEquals(1, mgMerged.size)
+        assertEquals(1.5, mgMerged[0].amount!!, 0.01)
+        assertEquals("g", mgMerged[0].unit)
+    }
+
+    // --- Issue #76: Range durations in steps pick lower bound & clean bracket range ---
+
+    @Test
+    fun parseStepLine_rangeDurationsPickLowerBoundAndStripBracketMarkup() {
+        val naturalMin = parseStepLine("Cuoci la pasta per 10-12 minuti in acqua salata.", emptyList())
+        assertEquals(listOf(600), naturalMin.allDurationsSec)
+
+        val naturalHours = parseStepLine("Lascia lievitare per 2-3 ore a temperatura ambiente.", emptyList())
+        assertEquals(listOf(7200), naturalHours.allDurationsSec)
+
+        val naturalTra = parseStepLine("Cuoci tra 8 e 10 minuti mescolando.", emptyList())
+        assertEquals(listOf(480), naturalTra.allDurationsSec)
+
+        val bracketRange = parseStepLine("Cuoci la pasta al dente. [timer: 10-12 min]", emptyList())
+        assertEquals(listOf(600), bracketRange.allDurationsSec)
+        assertEquals("Cuoci la pasta al dente.", bracketRange.text)
+    }
+
+    // --- Issue #77: Deduplicate active step timers ---
+
+    @Test
+    fun findDuplicateActiveStepTimer_matchesOnlyUnfinishedSameRecipeStepDuration() {
+        val running = ActiveTimer(
+            id = "t1", label = "Pasta · Passo 1", totalSec = 600, remainingSec = 540,
+            running = true, finished = false, recipeId = "r1", stepIndex = 0
+        )
+        val finished = ActiveTimer(
+            id = "t2", label = "Pasta · Passo 2", totalSec = 300, remainingSec = 0,
+            running = false, finished = true, recipeId = "r1", stepIndex = 1
+        )
+        val custom = ActiveTimer(
+            id = "t3", label = "Timer 10m", totalSec = 600, remainingSec = 500,
+            running = true, finished = false, recipeId = null, stepIndex = null
+        )
+        val all = listOf(running, finished, custom)
+
+        assertEquals("t1", TimerManager.findDuplicateActiveStepTimer(all, "r1", 0, 600)?.id)
+        assertNull(TimerManager.findDuplicateActiveStepTimer(all, "r1", 0, 300))
+        assertNull(TimerManager.findDuplicateActiveStepTimer(all, "r1", 1, 300)) // finished timer does not block restart
+        assertNull(TimerManager.findDuplicateActiveStepTimer(all, null, null, 600)) // custom timers are not deduplicated
+    }
+
+    // --- Issue #78: Lossless exact ingredient formatting for QuickEdit round-trip ---
+
+    @Test
+    fun formatExactIngredientLine_roundTripsDecimalsWithoutRoundingLoss() {
+        val samples = listOf(
+            Ingredient(amount = 12.34, unit = "g", name = "Lievito secco"),
+            Ingredient(amount = 0.04, unit = "cucchiaino", name = "Zafferano"),
+            Ingredient(amount = 0.3, unit = "cucchiaio", name = "Olio"),
+            Ingredient(amount = 100.0, maxAmount = 120.5, unit = "ml", name = "Acqua"),
+            Ingredient(amount = null, unit = "q.b.", name = "Sale")
+        )
+        samples.forEach { original ->
+            val line = formatExactIngredientLine(original)
+            val parsed = parseIngredientLine(line)
+            assertEquals(original.name, parsed.name)
+            assertEquals(original.unit, parsed.unit)
+            if (original.amount != null) {
+                assertEquals(original.amount!!, parsed.amount!!, 0.0001)
+            } else {
+                assertNull(parsed.amount)
+            }
+            if (original.maxAmount != null) {
+                assertEquals(original.maxAmount!!, parsed.maxAmount!!, 0.0001)
+            } else {
+                assertNull(parsed.maxAmount)
+            }
+        }
+    }
 }

@@ -88,6 +88,7 @@ import io.github.adrianss31.foglia.data.Recipe
 import io.github.adrianss31.foglia.data.buildAiRefinePrompt
 import io.github.adrianss31.foglia.data.buildPromptTemplate
 import io.github.adrianss31.foglia.data.diagnoseLLMRecipeFailure
+import io.github.adrianss31.foglia.data.formatExactIngredientLine
 import io.github.adrianss31.foglia.data.formatIngredientQuantity
 import io.github.adrianss31.foglia.data.parseIngredientLine
 import io.github.adrianss31.foglia.data.parseLLMRecipeDetailed
@@ -571,13 +572,11 @@ fun QuickEditSheet(
     var tagsText by rememberSaveable(recipe.id) { mutableStateOf(recipe.tags.joinToString(", ")) }
     var confirmDelete by rememberSaveable(recipe.id) { mutableStateOf(false) }
 
+    val initialIngText = remember(recipe.id, recipe.ingredients) {
+        recipe.ingredients.joinToString("\n") { formatExactIngredientLine(it) }
+    }
     var ingText by rememberSaveable(recipe.id) {
-        mutableStateOf(
-            recipe.ingredients.joinToString("\n") { ing ->
-                val qty = formatIngredientQuantity(ing, 1.0)
-                listOf(qty, ing.name).filter { it.isNotBlank() }.joinToString(" ")
-            }
-        )
+        mutableStateOf(initialIngText)
     }
     var stepsText by rememberSaveable(recipe.id) {
         mutableStateOf(
@@ -722,10 +721,14 @@ fun QuickEditSheet(
                 shape = RoundedCornerShape(12.dp)
             )
 
-            val previewParsedIngs = remember(ingText, recipe.ingredients) {
-                ingText.lines().map { it.trim() }.filter { it.isNotEmpty() }
-                    .map { parseIngredientLine(it) }
-                    .ifEmpty { recipe.ingredients }
+            val previewParsedIngs = remember(ingText, initialIngText, recipe.ingredients) {
+                if (ingText.trim() == initialIngText.trim()) {
+                    recipe.ingredients
+                } else {
+                    ingText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+                        .map { parseIngredientLine(it) }
+                        .ifEmpty { recipe.ingredients }
+                }
             }
             val previewStepLines = remember(stepsText) {
                 stepsText.lines().map { it.trim() }.filter { it.isNotEmpty() }

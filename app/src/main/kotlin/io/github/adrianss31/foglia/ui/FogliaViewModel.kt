@@ -615,8 +615,12 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
 
     // Timers
     fun startTimer(seconds: Int, label: String, recipeId: String? = null, stepIndex: Int? = null) {
-        TimerManager.startTimer(appCtx, seconds, label, recipeId, stepIndex)
-        showSnackbar("Timer avviato: ${formatDurationShort(seconds)}")
+        val created = TimerManager.startTimer(appCtx, seconds, label, recipeId, stepIndex)
+        if (created) {
+            showSnackbar("Timer avviato: ${formatDurationShort(seconds)}")
+        } else {
+            showSnackbar("Timer già attivo per questo passo")
+        }
     }
 
     fun toggleTimer(id: String) {
