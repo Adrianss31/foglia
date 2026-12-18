@@ -506,7 +506,7 @@ fun FogliaApp(
                         onClearChecked = viewModel::clearCheckedShoppingItems,
                         onClearAll = viewModel::clearAllShoppingItems,
                         onShareList = {
-                            val text = formatShoppingListText(shoppingItems)
+                            val text = formatShoppingListText(shoppingItems, shoppingAisleOverrides)
                             if (text.isNotBlank()) {
                                 launchPlainTextShare(text, "Condividi lista della spesa")
                             }
@@ -614,10 +614,24 @@ fun FogliaApp(
     if (showImportSheet) {
         ImportAiSheet(
             initialText = importInitialText,
+            existingRecipes = recipes,
             onDismiss = { showImportSheet = false },
             onSave = { newRecipe, goCook ->
                 viewModel.addRecipe(newRecipe)
                 currentRecipeId = newRecipe.id
+                cookInitialStep = 0
+                showImportSheet = false
+                currentScreen = if (goCook) AppScreen.COOK else AppScreen.DETAIL
+            },
+            onOpenExisting = { existing ->
+                currentRecipeId = existing.id
+                cookInitialStep = 0
+                showImportSheet = false
+                currentScreen = AppScreen.DETAIL
+            },
+            onReplaceExisting = { replaced, goCook ->
+                viewModel.updateRecipe(replaced)
+                currentRecipeId = replaced.id
                 cookInitialStep = 0
                 showImportSheet = false
                 currentScreen = if (goCook) AppScreen.COOK else AppScreen.DETAIL

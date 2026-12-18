@@ -3,6 +3,7 @@ package io.github.adrianss31.foglia.data
 import io.github.adrianss31.foglia.backup.AppHubBackupProvider
 import io.github.adrianss31.foglia.timer.TimerManager
 import io.github.adrianss31.foglia.timer.TimerService
+import io.github.adrianss31.foglia.ui.theme.categoryColor
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -1130,10 +1131,159 @@ class FogliaReliabilityTest {
                 assertNull(parsed.amount)
             }
             if (original.maxAmount != null) {
-                assertEquals(original.maxAmount!!, parsed.maxAmount!!, 0.0001)
+                assertEquals(original.maxAmount, parsed.maxAmount!!, 0.0001)
             } else {
                 assertNull(parsed.maxAmount)
             }
         }
+    }
+
+    // --- Issue #81: Distinct category colors for all 9 categories ---
+
+    @Test
+    fun categoryColor_givesDistinctColorsForAllNineCategoriesInLightAndDark() {
+        val lightColors = ALL_CATEGORIES.map { categoryColor(it, isDark = false) }
+        val darkColors = ALL_CATEGORIES.map { categoryColor(it, isDark = true) }
+        assertEquals(ALL_CATEGORIES.size, lightColors.distinct().size)
+        assertEquals(ALL_CATEGORIES.size, darkColors.distinct().size)
+        assertTrue(categoryColor("Zuppe", false) != categoryColor("Primi", false))
+        assertTrue(categoryColor("Bevande", false) != categoryColor("Primi", false))
+        assertTrue(categoryColor("Zuppe", true) != categoryColor("Bevande", true))
+    }
+
+    // --- Issue #82: Sort timers by urgency (expired -> running asc -> paused asc) ---
+
+    @Test
+    fun sortTimersByUrgency_ordersExpiredThenRunningByRemainingThenPaused() {
+        val longRunning = ActiveTimer(id = "long", label = "Lievitazione", totalSec = 7200, remainingSec = 7100, running = true, finished = false)
+        val shortRunning = ActiveTimer(id = "short", label = "Pasta", totalSec = 180, remainingSec = 150, running = true, finished = false)
+        val pausedSoon = ActiveTimer(id = "paused", label = "Sugo", totalSec = 120, remainingSec = 60, running = false, finished = false)
+        val expired = ActiveTimer(id = "exp", label = "Tostatura", totalSec = 60, remainingSec = 0, running = false, finished = true)
+
+        val sorted = sortTimersByUrgency(listOf(longRunning, pausedSoon, shortRunning, expired))
+        assertEquals(listOf("exp", "short", "long", "paused"), sorted.map { it.id })
+    }
+
+    // --- Issue #83: Duplicate recipe title detection & replacement merge ---
+
+    @Test
+    fun findDuplicateRecipeByTitle_andMergeReplacementPreserveMetadata() {
+        val existing = Recipe(
+            id = "orig-1",
+            title = "Risotto al Limone",
+            photo = "file:///photo.jpg",
+            favorite = true,
+            note = "Mia nota storica",
+            createdAt = 1000L,
+            lastCookedAt = 2000L,
+            cookedCount = 4,
+            ingredients = listOf(Ingredient(amount = 180.0, unit = "g", name = "Riso"))
+        )
+        val dup = findDuplicateRecipeByTitle(listOf(existing), "  risotto al limóne ")
+        assertNotNull(dup)
+        assertEquals("orig-1", dup!!.id)
+        assertNull(findDuplicateRecipeByTitle(listOf(existing), "Pasta al Pomodoro"))
+
+        val incoming = Recipe(
+            id = "llm_999",
+            title = "Risotto al Limone",
+            category = "Primi",
+            source = "Da Gemini",
+            timeMin = 25,
+            baseServings = 4,
+            ingredients = listOf(Ingredient(amount = 320.0, unit = "g", name = "Riso Carnaroli")),
+            steps = listOf(RecipeStep(text = "Tosta il riso."))
+        )
+        val replaced = mergeReplacementRecipe(existing, incoming)
+        assertEquals("orig-1", replaced.id)
+        assertEquals("file:///photo.jpg", replaced.photo)
+        assertTrue(replaced.favorite)
+        assertEquals("Mia nota storica", replaced.note)
+        assertEquals(4, replaced.cookedCount)
+        assertEquals(2000L, replaced.lastCookedAt)
+        assertEquals(320.0, replaced.ingredients.first().amount!!, 0.01)
+    }
+
+    // --- Issue #84: Whole-word & stemmed pantry matching in suggestRecipesForTonight ---
+
+    @Test
+    fun suggestRecipesForTonight_matchesSingularPluralAndAvoidsSubstringFalsePositives() {
+        val frittata = Recipe(
+            id = "frittata",
+            title = "Frittata soffice",
+            ingredients = listOf(
+                Ingredient(amount = 2.0, unit = "", name = "Uovo"),
+                Ingredient(amount = 100.0, unit = "ml", name = "Latte di cocco")
+            )
+        )
+        val peperonata = Recipe(
+            id = "peperonata",
+            title = "Peperonata estiva",
+            ingredients = listOf(
+                Ingredient(amount = 300.0, unit = "g", name = "Peperone"),
+                Ingredient(amount = 100.0, unit = "g", name = "Insalata")
+            )
+        )
+
+        val uovaRes = suggestRecipesForTonight(listOf(frittata, peperonata), pantryQuery = "uova")
+        assertEquals(listOf("frittata"), uovaRes.map { it.recipe.id })
+        assertTrue(uovaRes.first().reason.contains("Uovo"))
+
+        // "pepe" must NOT match "Peperone", "sale" must NOT match "Insalata"
+        assertTrue(suggestRecipesForTonight(listOf(peperonata), pantryQuery = "pepe").isEmpty())
+        assertTrue(suggestRecipesForTonight(listOf(peperonata), pantryQuery = "sale").isEmpty())
+
+        // Multi-word pantry term continues to work
+        val coccoRes = suggestRecipesForTonight(listOf(frittata, peperonata), pantryQuery = "latte di cocco")
+        assertEquals(listOf("frittata"), coccoRes.map { it.recipe.id })
+    }
+
+    // --- Issue #85: Shared parseIngredientLines filters subheaders cleanly ---
+
+    @Test
+    fun parseIngredientLines_filtersSubheadersAndKeepsRealIngredients() {
+        val raw = """
+            Per la crema:
+            250 ml Latte
+            2 Tuorli
+            **Per la base**
+            200 g Farina
+        """.trimIndent()
+        val parsed = parseIngredientLines(raw)
+        assertEquals(3, parsed.ingredients.size)
+        assertEquals(listOf("Latte", "Tuorli", "Farina"), parsed.ingredients.map { it.name })
+        assertEquals(listOf("Per la crema:", "**Per la base**"), parsed.skippedSubheaders)
+    }
+
+    // --- Issue #86: Shared shopping list grouped by aisle with overrides & checked section ---
+
+    @Test
+    fun formatShoppingListText_groupsByAisleRespectsOverridesAndSeparatesChecked() {
+        val items = listOf(
+            ShoppingItem(id = "1", name = "Pasta", amount = 500.0, unit = "g", checked = false),
+            ShoppingItem(id = "2", name = "Limoni", amount = 2.0, unit = "", checked = false),
+            ShoppingItem(id = "3", name = "Burro", amount = 100.0, unit = "g", checked = true)
+        )
+        val overrides = mapOf("pasta" to ShoppingAisle.ALTRO)
+        val text = formatShoppingListText(items, overrides)
+
+        val ortoIdx = text.indexOf("${ShoppingAisle.ORTOFRUTTA.label}:")
+        val altroIdx = text.indexOf("${ShoppingAisle.ALTRO.label}:")
+        val checkedIdx = text.indexOf("Nel carrello:")
+        assertTrue(ortoIdx in 0 until altroIdx)
+        assertTrue(altroIdx < checkedIdx)
+        assertTrue(text.contains("[ ] 2 Limoni"))
+        assertTrue(text.contains("[ ] 500 g Pasta"))
+        assertTrue(text.contains("[x] 100 g Burro"))
+
+        // Single aisle: no redundant aisle headers
+        val singleAisle = listOf(
+            ShoppingItem(id = "1", name = "Limoni", amount = 2.0, unit = "", checked = false),
+            ShoppingItem(id = "2", name = "Pomodori", amount = 300.0, unit = "g", checked = false)
+        )
+        val simpleText = formatShoppingListText(singleAisle)
+        assertFalse(simpleText.contains("${ShoppingAisle.ORTOFRUTTA.label}:"))
+        assertFalse(simpleText.contains("Nel carrello:"))
+        assertTrue(simpleText.contains("[ ] 2 Limoni"))
     }
 }

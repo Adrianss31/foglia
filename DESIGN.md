@@ -37,6 +37,12 @@ An editorial-free, high-clarity Android kitchen utility inspired by Italian mark
 - **Primi:** `#205B3C` (Light) / `#7CD49E` (Dark)
 - **Secondi:** `#2D5A7B` (Light) / `#8AC4EE` (Dark)
 - **Dolci:** `#A34A28` (Light) / `#F4A582` (Dark)
+- **Antipasti:** `#9C6B14` (Light) / `#E9C46A` (Dark)
+- **Contorni:** `#4B7A2C` (Light) / `#A3D977` (Dark)
+- **Piatti unici:** `#6B468E` (Light) / `#C5A3E6` (Dark)
+- **Colazioni:** `#9E425D` (Light) / `#F2B5C4` (Dark)
+- **Zuppe:** `#8E443D` (Light) / `#F09C94` (Dark)
+- **Bevande:** `#1D6E75` (Light) / `#6FD6DF` (Dark)
 
 ---
 

@@ -211,11 +211,14 @@ fun FogliaTheme(
 }
 
 fun categoryColor(category: String, isDark: Boolean): Color = when (category) {
+    "Primi" -> if (isDark) Color(0xFF7CD49E) else Color(0xFF205B3C)
     "Secondi" -> if (isDark) Color(0xFF8AC4EE) else Color(0xFF2D5A7B)
     "Dolci" -> if (isDark) Color(0xFFF4A582) else Color(0xFFA34A28)
     "Antipasti" -> if (isDark) Color(0xFFE9C46A) else Color(0xFF9C6B14)
     "Contorni" -> if (isDark) Color(0xFFA3D977) else Color(0xFF4B7A2C)
     "Piatti unici" -> if (isDark) Color(0xFFC5A3E6) else Color(0xFF6B468E)
     "Colazioni" -> if (isDark) Color(0xFFF2B5C4) else Color(0xFF9E425D)
+    "Zuppe" -> if (isDark) Color(0xFFF09C94) else Color(0xFF8E443D)
+    "Bevande" -> if (isDark) Color(0xFF6FD6DF) else Color(0xFF1D6E75)
     else -> if (isDark) Color(0xFF7CD49E) else Color(0xFF205B3C)
 }

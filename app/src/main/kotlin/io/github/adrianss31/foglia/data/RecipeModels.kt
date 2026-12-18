@@ -335,13 +335,64 @@ private val INGREDIENT_STOPWORDS = setOf(
     "tritato", "grattugiato", "intero", "intera", "fine", "grosso", "qb"
 )
 
-private fun italianWordStem(normalizedToken: String): String {
+internal fun italianWordStem(normalizedToken: String): String {
     return if (normalizedToken.length >= 4 && normalizedToken.last() in charArrayOf('a', 'e', 'i', 'o')) {
         normalizedToken.dropLast(1)
     } else {
         normalizedToken
     }
 }
+
+data class ParsedIngredientLines(
+    val ingredients: List<Ingredient>,
+    val skippedSubheaders: List<String> = emptyList()
+)
+
+fun parseIngredientLines(rawText: String): ParsedIngredientLines {
+    val ingredients = mutableListOf<Ingredient>()
+    val skipped = mutableListOf<String>()
+    rawText.lines().map { it.trim() }.filter { it.isNotEmpty() }.forEach { line ->
+        if (isIngredientSubheader(line)) {
+            skipped += line
+        } else {
+            ingredients += parseIngredientLine(line)
+        }
+    }
+    return ParsedIngredientLines(ingredients = ingredients, skippedSubheaders = skipped)
+}
+
+fun sortTimersByUrgency(timers: List<ActiveTimer>): List<ActiveTimer> =
+    timers.sortedWith(
+        compareBy<ActiveTimer>(
+            { t ->
+                when {
+                    t.finished -> 0
+                    t.running -> 1
+                    else -> 2
+                }
+            },
+            { t -> t.remainingSec }
+        )
+    )
+
+fun findDuplicateRecipeByTitle(recipes: List<Recipe>, title: String): Recipe? {
+    val key = normalizeForSearch(title)
+    if (key.isBlank()) return null
+    return recipes.firstOrNull { normalizeForSearch(it.title) == key }
+}
+
+fun mergeReplacementRecipe(existing: Recipe, incoming: Recipe): Recipe =
+    existing.copy(
+        title = incoming.title,
+        category = incoming.category,
+        source = incoming.source,
+        timeMin = incoming.timeMin,
+        baseServings = incoming.baseServings,
+        ingredients = incoming.ingredients,
+        steps = incoming.steps,
+        tags = incoming.tags,
+        note = incoming.note.ifBlank { existing.note }
+    )
 
 private fun significantIngredientStems(ingredient: Ingredient): List<String> {
     return WORD_TOKEN_REGEX.findAll(normalizeForSearch(ingredient.name))
@@ -551,7 +602,7 @@ fun isIngredientSubheader(rawLine: String): Boolean {
     if (trimmed.isEmpty()) return false
     if (trimmed.startsWith("###") || trimmed.startsWith("####")) return true
     val clean = trimmed
-        .replace(Regex("""^[-*•]\s*"""), "")
+        .replace(Regex("""^(?:[-•]\s*|\*\s+)"""), "")
         .replace("**", "")
         .replace("__", "")
         .trim()
@@ -1470,22 +1521,43 @@ fun inferShoppingAisle(name: String): ShoppingAisle {
     }
 }
 
-fun formatShoppingListText(items: List<ShoppingItem>): String {
+fun formatShoppingListText(
+    items: List<ShoppingItem>,
+    aisleOverrides: Map<String, ShoppingAisle> = emptyMap()
+): String {
     if (items.isEmpty()) return ""
+    fun formatRow(item: ShoppingItem): String {
+        val mark = if (item.checked) "[x]" else "[ ]"
+        val qty = formatIngredientQuantity(
+            Ingredient(amount = item.amount, unit = item.unit, name = item.name, maxAmount = item.maxAmount),
+            1.0
+        )
+        return if (qty.isNotBlank()) "$mark $qty ${item.name}" else "$mark ${item.name}"
+    }
+
+    val toBuy = items.filter { !it.checked }
+    val checked = items.filter { it.checked }
+
     return buildString {
         appendLine("Lista della spesa — Foglia")
         appendLine()
-        items.forEach { item ->
-            val mark = if (item.checked) "[x]" else "[ ]"
-            val qty = formatIngredientQuantity(
-                Ingredient(amount = item.amount, unit = item.unit, name = item.name, maxAmount = item.maxAmount),
-                1.0
-            )
-            if (qty.isNotBlank()) {
-                appendLine("$mark $qty ${item.name}")
+        if (toBuy.isNotEmpty()) {
+            val byAisle = toBuy.groupBy { resolveShoppingAisle(it.name, aisleOverrides) }
+            val orderedAisles = ShoppingAisle.entries.filter { byAisle.containsKey(it) }
+            if (orderedAisles.size > 1) {
+                orderedAisles.forEachIndexed { idx, aisle ->
+                    if (idx > 0) appendLine()
+                    appendLine("${aisle.label}:")
+                    byAisle[aisle].orEmpty().forEach { appendLine(formatRow(it)) }
+                }
             } else {
-                appendLine("$mark ${item.name}")
+                toBuy.forEach { appendLine(formatRow(it)) }
             }
+        }
+        if (checked.isNotEmpty()) {
+            if (toBuy.isNotEmpty()) appendLine()
+            appendLine("Nel carrello:")
+            checked.forEach { appendLine(formatRow(it)) }
         }
     }.trimEnd()
 }
@@ -1542,6 +1614,14 @@ fun buildAiRefinePrompt(
     }
 }
 
+private fun textMatchesPantryTokens(text: String, termStems: List<String>): Boolean {
+    if (termStems.isEmpty()) return false
+    val textStems = WORD_TOKEN_REGEX.findAll(normalizeForSearch(text))
+        .map { italianWordStem(it.value) }
+        .toHashSet()
+    return termStems.all { it in textStems }
+}
+
 fun suggestRecipesForTonight(
     recipes: List<Recipe>,
     maxTimeMin: Int? = null,
@@ -1552,8 +1632,16 @@ fun suggestRecipesForTonight(
     if (recipes.isEmpty()) return emptyList()
     val pantryTerms = pantryQuery
         .split(",", ";", "\n")
-        .map { normalizeForSearch(it) }
-        .filter { it.length >= 2 }
+        .map { it.trim() }
+        .mapNotNull { raw ->
+            val norm = normalizeForSearch(raw)
+            if (norm.length < 2) return@mapNotNull null
+            val stems = WORD_TOKEN_REGEX.findAll(norm)
+                .map { italianWordStem(it.value) }
+                .distinct()
+                .toList()
+            if (stems.isEmpty()) null else raw to stems
+        }
 
     val candidates = recipes.filter { r ->
         maxTimeMin == null || r.timeMin <= maxTimeMin
@@ -1564,10 +1652,14 @@ fun suggestRecipesForTonight(
         val matched = if (pantryTerms.isEmpty()) {
             emptyList()
         } else {
-            pantryTerms.filter { term ->
-                r.ingredients.any { normalizeForSearch(it.name).contains(term) } ||
-                    normalizeForSearch(r.title).contains(term)
-            }
+            pantryTerms.mapNotNull { (rawTerm, termStems) ->
+                val matchedIng = r.ingredients.firstOrNull { textMatchesPantryTokens(it.name, termStems) }
+                when {
+                    matchedIng != null -> matchedIng.name
+                    textMatchesPantryTokens(r.title, termStems) -> rawTerm
+                    else -> null
+                }
+            }.distinct()
         }
         if (pantryTerms.isNotEmpty() && matched.isEmpty()) {
             return@mapNotNull null

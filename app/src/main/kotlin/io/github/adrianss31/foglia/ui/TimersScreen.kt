@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.adrianss31.foglia.data.ActiveTimer
 import io.github.adrianss31.foglia.data.formatClock
+import io.github.adrianss31.foglia.data.sortTimersByUrgency
 import kotlinx.coroutines.flow.StateFlow
 
 @Composable
@@ -116,6 +117,8 @@ fun TimersScreen(
             }
         }
 
+        val sortedTimers = remember(timers) { sortTimersByUrgency(timers) }
+
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(16.dp),
@@ -143,7 +146,7 @@ fun TimersScreen(
                     }
                 }
             }
-            items(timers, key = { it.id }) { t ->
+            items(sortedTimers, key = { it.id }) { t ->
                 val progress = if (t.totalSec > 0) {
                     (t.remainingSec.toFloat() / t.totalSec.toFloat()).coerceIn(0f, 1f)
                 } else 0f
@@ -169,9 +172,9 @@ fun TimersScreen(
                                 color = MaterialTheme.colorScheme.tertiary
                             )
                             Text(
-                                text = if (t.finished) "Scaduto!" else t.label,
+                                text = if (t.finished) "Scaduto · ${t.label}" else t.label,
                                 style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (t.finished) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(start = 12.dp)

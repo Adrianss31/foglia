@@ -88,9 +88,12 @@ import io.github.adrianss31.foglia.data.Recipe
 import io.github.adrianss31.foglia.data.buildAiRefinePrompt
 import io.github.adrianss31.foglia.data.buildPromptTemplate
 import io.github.adrianss31.foglia.data.diagnoseLLMRecipeFailure
+import io.github.adrianss31.foglia.data.findDuplicateRecipeByTitle
 import io.github.adrianss31.foglia.data.formatExactIngredientLine
 import io.github.adrianss31.foglia.data.formatIngredientQuantity
+import io.github.adrianss31.foglia.data.mergeReplacementRecipe
 import io.github.adrianss31.foglia.data.parseIngredientLine
+import io.github.adrianss31.foglia.data.parseIngredientLines
 import io.github.adrianss31.foglia.data.parseLLMRecipeDetailed
 import io.github.adrianss31.foglia.data.parseStepLine
 import io.github.adrianss31.foglia.data.rebuildStepsPreservingNotes
@@ -101,8 +104,11 @@ import io.github.adrianss31.foglia.data.toFogliaMarkdown
 @Composable
 fun ImportAiSheet(
     initialText: String,
+    existingRecipes: List<Recipe> = emptyList(),
     onDismiss: () -> Unit,
     onSave: (Recipe, Boolean) -> Unit,
+    onOpenExisting: (Recipe) -> Unit = {},
+    onReplaceExisting: (Recipe, Boolean) -> Unit = { recipe, goCook -> onSave(recipe, goCook) },
     onPromptCopied: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -134,9 +140,24 @@ fun ImportAiSheet(
     var manualIngs by rememberSaveable { mutableStateOf("") }
     var manualSteps by rememberSaveable { mutableStateOf("") }
 
+    var pendingDuplicate by remember { mutableStateOf<Pair<Recipe, Boolean>?>(null) }
+    var duplicateMatch by remember { mutableStateOf<Recipe?>(null) }
+
+    fun submitRecipe(candidate: Recipe, goCook: Boolean) {
+        val existing = findDuplicateRecipeByTitle(existingRecipes, candidate.title)
+        if (existing == null) {
+            onSave(candidate, goCook)
+        } else {
+            duplicateMatch = existing
+            pendingDuplicate = candidate to goCook
+        }
+    }
+
+    val manualParsedIngs = remember(manualIngs) { parseIngredientLines(manualIngs) }
+
     fun buildManualRecipe(): Recipe? {
         val cleanTitle = manualTitle.trim()
-        val parsedIngs = manualIngs.lines().map { it.trim() }.filter { it.isNotEmpty() }.map { parseIngredientLine(it) }
+        val parsedIngs = manualParsedIngs.ingredients
         val parsedSteps = manualSteps.lines().map { it.trim() }.filter { it.isNotEmpty() }.map { parseStepLine(it, parsedIngs) }
         if (cleanTitle.isEmpty() || parsedIngs.isEmpty() || parsedSteps.isEmpty()) return null
         val tags = manualTags.split(",", ";", "#").map { it.trim().lowercase() }.filter { it.isNotEmpty() }.distinct()
@@ -151,6 +172,70 @@ fun ImportAiSheet(
             steps = parsedSteps,
             tags = tags,
             createdAt = System.currentTimeMillis()
+        )
+    }
+
+    val dupCandidate = pendingDuplicate
+    val dupExisting = duplicateMatch
+    if (dupCandidate != null && dupExisting != null) {
+        AlertDialog(
+            onDismissRequest = {
+                pendingDuplicate = null
+                duplicateMatch = null
+            },
+            title = { Text("Ricetta già presente") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Esiste già \"${dupExisting.title}\" nella tua libreria. Scegli se aprire quella esistente, sostituirla (mantenendo foto, note e statistiche) oppure salvare una nuova copia."
+                    )
+                    FilledTonalButton(
+                        onClick = {
+                            pendingDuplicate = null
+                            duplicateMatch = null
+                            onOpenExisting(dupExisting)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Apri esistente", fontWeight = FontWeight.Bold)
+                    }
+                    Button(
+                        onClick = {
+                            val (cand, goCook) = dupCandidate
+                            pendingDuplicate = null
+                            duplicateMatch = null
+                            onReplaceExisting(mergeReplacementRecipe(dupExisting, cand), goCook)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Sostituisci esistente", fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val (cand, goCook) = dupCandidate
+                            pendingDuplicate = null
+                            duplicateMatch = null
+                            onSave(cand, goCook)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Salva comunque come copia")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDuplicate = null
+                        duplicateMatch = null
+                    }
+                ) {
+                    Text("Annulla")
+                }
+            }
         )
     }
 
@@ -309,7 +394,7 @@ fun ImportAiSheet(
                         FilledTonalButton(
                             onClick = {
                                 parsed?.let {
-                                    onSave(
+                                    submitRecipe(
                                         it.copy(
                                             source = importSource,
                                             category = importCategoryOverride ?: it.category
@@ -327,7 +412,7 @@ fun ImportAiSheet(
                         Button(
                             onClick = {
                                 parsed?.let {
-                                    onSave(
+                                    submitRecipe(
                                         it.copy(
                                             source = importSource,
                                             category = importCategoryOverride ?: it.category
@@ -405,7 +490,7 @@ fun ImportAiSheet(
                 else -> {
                     // Tab 2: Manual creation from scratch
                     val manualReady = manualTitle.isNotBlank() &&
-                        manualIngs.lines().any { it.isNotBlank() } &&
+                        manualParsedIngs.ingredients.isNotEmpty() &&
                         manualSteps.lines().any { it.isNotBlank() }
 
                     OutlinedTextField(
@@ -464,6 +549,13 @@ fun ImportAiSheet(
                         modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp),
                         shape = RoundedCornerShape(12.dp)
                     )
+                    if (manualParsedIngs.skippedSubheaders.isNotEmpty()) {
+                        Text(
+                            "Sezioni escluse dagli ingredienti (${manualParsedIngs.skippedSubheaders.size}): ${manualParsedIngs.skippedSubheaders.take(2).joinToString(", ")}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     OutlinedTextField(
                         value = manualSteps,
                         onValueChange = { manualSteps = it },
@@ -477,7 +569,7 @@ fun ImportAiSheet(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         FilledTonalButton(
-                            onClick = { buildManualRecipe()?.let { onSave(it, false) } },
+                            onClick = { buildManualRecipe()?.let { submitRecipe(it, false) } },
                             enabled = manualReady,
                             modifier = Modifier.weight(1f).height(52.dp),
                             shape = RoundedCornerShape(14.dp)
@@ -485,7 +577,7 @@ fun ImportAiSheet(
                             Text("Salva", fontWeight = FontWeight.Bold)
                         }
                         Button(
-                            onClick = { buildManualRecipe()?.let { onSave(it, true) } },
+                            onClick = { buildManualRecipe()?.let { submitRecipe(it, true) } },
                             enabled = manualReady,
                             modifier = Modifier.weight(1.25f).height(52.dp),
                             shape = RoundedCornerShape(14.dp)
@@ -721,14 +813,27 @@ fun QuickEditSheet(
                 shape = RoundedCornerShape(12.dp)
             )
 
-            val previewParsedIngs = remember(ingText, initialIngText, recipe.ingredients) {
+            val parsedIngLinesResult = remember(ingText, initialIngText, recipe.ingredients) {
                 if (ingText.trim() == initialIngText.trim()) {
+                    null
+                } else {
+                    parseIngredientLines(ingText)
+                }
+            }
+            val previewParsedIngs = remember(parsedIngLinesResult, recipe.ingredients) {
+                if (parsedIngLinesResult == null) {
                     recipe.ingredients
                 } else {
-                    ingText.lines().map { it.trim() }.filter { it.isNotEmpty() }
-                        .map { parseIngredientLine(it) }
-                        .ifEmpty { recipe.ingredients }
+                    parsedIngLinesResult.ingredients.ifEmpty { recipe.ingredients }
                 }
+            }
+            val skippedIngSubheaders = parsedIngLinesResult?.skippedSubheaders.orEmpty()
+            if (skippedIngSubheaders.isNotEmpty()) {
+                Text(
+                    "Sezioni escluse dagli ingredienti (${skippedIngSubheaders.size}): ${skippedIngSubheaders.take(2).joinToString(", ")}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
             val previewStepLines = remember(stepsText) {
                 stepsText.lines().map { it.trim() }.filter { it.isNotEmpty() }
