@@ -30,11 +30,14 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.ShoppingCart
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
@@ -50,6 +53,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -73,6 +77,7 @@ import io.github.adrianss31.foglia.data.Ingredient
 import io.github.adrianss31.foglia.data.ShoppingAisle
 import io.github.adrianss31.foglia.data.ShoppingGroupMode
 import io.github.adrianss31.foglia.data.ShoppingItem
+import io.github.adrianss31.foglia.data.formatExactIngredientLine
 import io.github.adrianss31.foglia.data.formatIngredientQuantity
 import io.github.adrianss31.foglia.data.inferShoppingAisle
 import io.github.adrianss31.foglia.data.normalizeAisleOverrideKey
@@ -84,6 +89,7 @@ fun ShoppingListScreen(
     aisleOverrides: Map<String, ShoppingAisle> = emptyMap(),
     contentPadding: PaddingValues,
     onAddManualItem: (String) -> Unit,
+    onUpdateItem: (String, String) -> Unit = { _, _ -> },
     onToggleItem: (String) -> Unit,
     onRemoveItem: (String) -> Unit,
     onChangeItemAisle: (String, ShoppingAisle?) -> Unit = { _, _ -> },
@@ -94,6 +100,58 @@ fun ShoppingListScreen(
     var manualInput by rememberSaveable { mutableStateOf("") }
     var groupMode by rememberSaveable { mutableStateOf(ShoppingGroupMode.ALL) }
     var cartExpanded by rememberSaveable { mutableStateOf(true) }
+    var editingItem by remember { mutableStateOf<ShoppingItem?>(null) }
+    var editText by remember { mutableStateOf("") }
+
+    fun openEditor(item: ShoppingItem) {
+        editText = formatExactIngredientLine(
+            Ingredient(amount = item.amount, unit = item.unit, name = item.name, maxAmount = item.maxAmount)
+        )
+        editingItem = item
+    }
+
+    val currentEditing = editingItem
+    if (currentEditing != null) {
+        AlertDialog(
+            onDismissRequest = { editingItem = null },
+            title = { Text("Modifica voce") },
+            text = {
+                OutlinedTextField(
+                    value = editText,
+                    onValueChange = { editText = it },
+                    placeholder = { Text("es. 500 g pane") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            if (editText.isNotBlank()) {
+                                onUpdateItem(currentEditing.id, editText)
+                                editingItem = null
+                            }
+                        }
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onUpdateItem(currentEditing.id, editText)
+                        editingItem = null
+                    },
+                    enabled = editText.isNotBlank()
+                ) {
+                    Text("Salva")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingItem = null }) {
+                    Text("Annulla")
+                }
+            }
+        )
+    }
 
     val unchecked = remember(items) { items.filterNot { it.checked } }
     val checked = remember(items) { items.filter { it.checked } }
@@ -256,6 +314,7 @@ fun ShoppingListScreen(
                                 currentAisle = resolveShoppingAisle(item.name, aisleOverrides),
                                 hasAisleOverride = normalizeAisleOverrideKey(item.name) in aisleOverrides,
                                 onToggle = { onToggleItem(item.id) },
+                                onEdit = { openEditor(item) },
                                 onChangeAisle = { aisle -> onChangeItemAisle(item.name, aisle) },
                                 onRemove = { onRemoveItem(item.id) }
                             )
@@ -280,6 +339,7 @@ fun ShoppingListScreen(
                                     currentAisle = aisle,
                                     hasAisleOverride = normalizeAisleOverrideKey(item.name) in aisleOverrides,
                                     onToggle = { onToggleItem(item.id) },
+                                    onEdit = { openEditor(item) },
                                     onChangeAisle = { nextAisle -> onChangeItemAisle(item.name, nextAisle) },
                                     onRemove = { onRemoveItem(item.id) }
                                 )
@@ -303,6 +363,7 @@ fun ShoppingListScreen(
                                     currentAisle = resolveShoppingAisle(item.name, aisleOverrides),
                                     hasAisleOverride = normalizeAisleOverrideKey(item.name) in aisleOverrides,
                                     onToggle = { onToggleItem(item.id) },
+                                    onEdit = { openEditor(item) },
                                     onChangeAisle = { nextAisle -> onChangeItemAisle(item.name, nextAisle) },
                                     onRemove = { onRemoveItem(item.id) }
                                 )
@@ -346,6 +407,7 @@ fun ShoppingListScreen(
                             ShoppingItemRow(
                                 item = item,
                                 onToggle = { onToggleItem(item.id) },
+                                onEdit = { openEditor(item) },
                                 onRemove = { onRemoveItem(item.id) }
                             )
                         }
@@ -362,6 +424,7 @@ private fun ShoppingItemRow(
     currentAisle: ShoppingAisle = inferShoppingAisle(item.name),
     hasAisleOverride: Boolean = false,
     onToggle: () -> Unit,
+    onEdit: (() -> Unit)? = null,
     onChangeAisle: ((ShoppingAisle?) -> Unit)? = null,
     onRemove: () -> Unit
 ) {
@@ -441,47 +504,65 @@ private fun ShoppingItemRow(
                     )
                 }
             }
-            if (onChangeAisle != null && !item.checked) {
+            val showActionsMenu = onEdit != null || (onChangeAisle != null && !item.checked)
+            if (showActionsMenu) {
                 Box {
                     IconButton(
                         onClick = { showAisleMenu = true },
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
                             Icons.Rounded.MoreVert,
-                            contentDescription = "Cambia corsia per ${item.name}",
+                            contentDescription = "Azioni per ${item.name}",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                     DropdownMenu(
                         expanded = showAisleMenu,
                         onDismissRequest = { showAisleMenu = false }
                     ) {
-                        ShoppingAisle.entries.forEach { aisle ->
+                        if (onEdit != null) {
                             DropdownMenuItem(
-                                text = { Text(aisle.label) },
-                                trailingIcon = {
-                                    if (aisle == currentAisle) {
-                                        Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    }
+                                text = { Text("Modifica voce") },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                                 },
                                 onClick = {
                                     showAisleMenu = false
-                                    onChangeAisle(aisle)
+                                    onEdit()
                                 }
                             )
+                            if (onChangeAisle != null && !item.checked) {
+                                HorizontalDivider()
+                            }
                         }
-                        if (hasAisleOverride) {
-                            HorizontalDivider()
-                            val autoAisle = inferShoppingAisle(item.name)
-                            DropdownMenuItem(
-                                text = { Text("Automatica (${autoAisle.label})") },
-                                onClick = {
-                                    showAisleMenu = false
-                                    onChangeAisle(null)
-                                }
-                            )
+                        if (onChangeAisle != null && !item.checked) {
+                            ShoppingAisle.entries.forEach { aisle ->
+                                DropdownMenuItem(
+                                    text = { Text(aisle.label) },
+                                    trailingIcon = {
+                                        if (aisle == currentAisle) {
+                                            Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        }
+                                    },
+                                    onClick = {
+                                        showAisleMenu = false
+                                        onChangeAisle(aisle)
+                                    }
+                                )
+                            }
+                            if (hasAisleOverride) {
+                                HorizontalDivider()
+                                val autoAisle = inferShoppingAisle(item.name)
+                                DropdownMenuItem(
+                                    text = { Text("Automatica (${autoAisle.label})") },
+                                    onClick = {
+                                        showAisleMenu = false
+                                        onChangeAisle(null)
+                                    }
+                                )
+                            }
                         }
                     }
                 }

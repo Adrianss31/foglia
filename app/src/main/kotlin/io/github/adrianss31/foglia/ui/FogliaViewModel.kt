@@ -24,6 +24,7 @@ import io.github.adrianss31.foglia.data.reinsertRecipeSurgically
 import io.github.adrianss31.foglia.data.reinsertShoppingItemsSurgically
 import io.github.adrianss31.foglia.data.remapCheckedIngredientsAfterEdit
 import io.github.adrianss31.foglia.data.undoBackupImportSurgically
+import io.github.adrianss31.foglia.data.updateShoppingItemInList
 import io.github.adrianss31.foglia.data.updatedServingsAfterRecipeEdit
 import io.github.adrianss31.foglia.timer.TimerManager
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -571,6 +572,22 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     fun toggleShoppingItem(id: String) {
         val next = _shoppingItems.value.map { if (it.id == id) it.copy(checked = !it.checked) else it }
         persistShopping(next)
+    }
+
+    fun updateShoppingItem(id: String, rawText: String) {
+        val result = updateShoppingItemInList(
+            items = _shoppingItems.value,
+            aisleOverrides = _shoppingAisleOverrides.value,
+            itemId = id,
+            rawText = rawText
+        ) ?: return
+        if (result.aisleOverrides != _shoppingAisleOverrides.value) {
+            _shoppingAisleOverrides.value = result.aisleOverrides
+            persistPrefs()
+        }
+        persistShopping(result.items) {
+            showSnackbar(if (result.mergedWithExisting) "Voce aggiornata e unita" else "Voce aggiornata")
+        }
     }
 
     fun removeShoppingItem(id: String) {

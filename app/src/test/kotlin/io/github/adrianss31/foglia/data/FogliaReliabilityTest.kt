@@ -910,7 +910,7 @@ class FogliaReliabilityTest {
         val range = Ingredient(amount = 1000.0, maxAmount = 1500.0, unit = "g", name = "Patate")
         assertEquals("1–1,5 kg", formatIngredientQuantity(range, 1.0))
 
-        // Markdown round-trip with promoted unit
+        // Markdown round-trip preserves exact quantities (Issue #89)
         val recipe = Recipe(
             id = "rt1",
             title = "Pane",
@@ -918,11 +918,11 @@ class FogliaReliabilityTest {
             steps = listOf(RecipeStep(text = "Impasta."))
         )
         val md = toFogliaMarkdown(recipe)
-        assertTrue(md.contains("1,2 kg Farina"))
+        assertTrue(md.contains("1200 g Farina"))
         val reimported = parseLLMRecipe(md)
         assertNotNull(reimported)
-        assertEquals(1.2, reimported!!.ingredients.first().amount!!, 0.01)
-        assertEquals("kg", reimported.ingredients.first().unit)
+        assertEquals(1200.0, reimported!!.ingredients.first().amount!!, 0.01)
+        assertEquals("g", reimported.ingredients.first().unit)
     }
 
     // --- Issue #70: Accent/case-normalized Library name sort & tag deduplication ---
@@ -1285,5 +1285,157 @@ class FogliaReliabilityTest {
         assertFalse(simpleText.contains("${ShoppingAisle.ORTOFRUTTA.label}:"))
         assertFalse(simpleText.contains("Nel carrello:"))
         assertTrue(simpleText.contains("[ ] 2 Limoni"))
+    }
+
+    // --- Issue #87: mergeReplacementRecipe preserves step notes, tags, and source ---
+
+    @Test
+    fun mergeReplacementRecipe_preservesStepNotesTagsAndPersonalSource() {
+        val existing = Recipe(
+            id = "r1",
+            title = "Risotto al Limone",
+            source = "Personale",
+            tags = listOf("veloce", "vegetariano"),
+            note = "Nota generale",
+            steps = listOf(
+                RecipeStep(text = "Tosta il riso in padella calda.", note = "Fiamma media"),
+                RecipeStep(text = "Manteca a fuoco spento con il burro.", note = "Burro freddissimo")
+            )
+        )
+        val incoming = Recipe(
+            id = "llm_123",
+            title = "Risotto al Limone",
+            source = "Da AI",
+            tags = emptyList(),
+            note = "",
+            steps = listOf(
+                RecipeStep(text = "Tosta il riso in padella calda.", note = ""),
+                RecipeStep(text = "Manteca a fuoco spento con il burro freddo.", note = "")
+            )
+        )
+        val merged = mergeReplacementRecipe(existing, incoming)
+        assertEquals("Personale", merged.source)
+        assertEquals(listOf("veloce", "vegetariano"), merged.tags)
+        assertEquals("Nota generale", merged.note)
+        assertEquals("Fiamma media", merged.steps[0].note)
+        assertEquals("Burro freddissimo", merged.steps[1].note)
+
+        // When incoming has explicit tags, replace tags
+        val incomingWithTags = incoming.copy(tags = listOf("nuovo"))
+        assertEquals(listOf("nuovo"), mergeReplacementRecipe(existing, incomingWithTags).tags)
+    }
+
+    // --- Issue #88: scaleStepText scales bare ranges without unit ---
+
+    @Test
+    fun scaleStepText_scalesBareRangesForKnownIngredients() {
+        val ings = listOf(
+            Ingredient(amount = 2.0, maxAmount = 3.0, unit = "", name = "Uova"),
+            Ingredient(amount = 0.5, maxAmount = 1.0, unit = "", name = "Limone")
+        )
+        val doubled = scaleStepText("Aggiungi 2-3 uova e ½-1 limone, poi cuoci 10-12 minuti.", 2.0, ings)
+        assertEquals("Aggiungi 4–6 uova e 1–2 limone, poi cuoci 10-12 minuti.", doubled)
+
+        val halved = scaleStepText("Aggiungi 2-3 uova.", 0.5, ings)
+        assertEquals("Aggiungi 1–1½ uova.", halved)
+    }
+
+    // --- Issue #89: toFogliaMarkdown & buildAiRefinePrompt preserve exact doses ---
+
+    @Test
+    fun toFogliaMarkdown_roundTripsExactDosesWithoutKgRounding() {
+        val recipe = Recipe(
+            id = "ex1",
+            title = "Impasto Pizza",
+            ingredients = listOf(
+                Ingredient(amount = 1250.0, unit = "g", name = "Farina"),
+                Ingredient(amount = 1125.0, unit = "g", name = "Acqua"),
+                Ingredient(amount = 0.15, unit = "cucchiaini", name = "Lievito"),
+                Ingredient(amount = 200.0, maxAmount = 250.0, unit = "g", name = "Mozzarella")
+            ),
+            steps = listOf(RecipeStep(text = "Impasta tutto."))
+        )
+        val md = toFogliaMarkdown(recipe)
+        assertTrue(md.contains("- 1250 g Farina"))
+        assertTrue(md.contains("- 1125 g Acqua"))
+        assertTrue(md.contains("- 0,15 cucchiaini Lievito"))
+        assertTrue(md.contains("- 200-250 g Mozzarella"))
+
+        val reimported = parseLLMRecipe(md)!!
+        assertEquals(1250.0, reimported.ingredients[0].amount!!, 0.001)
+        assertEquals("g", reimported.ingredients[0].unit)
+        assertEquals(1125.0, reimported.ingredients[1].amount!!, 0.001)
+        assertEquals(0.15, reimported.ingredients[2].amount!!, 0.001)
+        assertEquals(200.0, reimported.ingredients[3].amount!!, 0.001)
+        assertEquals(250.0, reimported.ingredients[3].maxAmount!!, 0.001)
+
+        val refinePrompt = buildAiRefinePrompt(recipe, null)
+        assertTrue(refinePrompt.contains("1250 g Farina"))
+    }
+
+    // --- Issue #90: Space-separated pantry query fallback in suggestRecipesForTonight ---
+
+    @Test
+    fun suggestRecipesForTonight_handlesSpaceSeparatedPantryTermsWithoutBreakingMultiWord() {
+        val frittata = Recipe(
+            id = "f1",
+            title = "Frittata al limone",
+            ingredients = listOf(
+                Ingredient(amount = 2.0, unit = "", name = "Uova"),
+                Ingredient(amount = 1.0, unit = "", name = "Limone")
+            )
+        )
+        val curry = Recipe(
+            id = "c1",
+            title = "Curry cremoso",
+            ingredients = listOf(
+                Ingredient(amount = 200.0, unit = "ml", name = "Latte di cocco")
+            )
+        )
+        val latteSolo = Recipe(
+            id = "l1",
+            title = "Besciamella",
+            ingredients = listOf(
+                Ingredient(amount = 500.0, unit = "ml", name = "Latte")
+            )
+        )
+
+        // Space-separated "limone uova" matches frittata
+        val spaceRes = suggestRecipesForTonight(listOf(frittata, curry, latteSolo), pantryQuery = "limone uova")
+        assertEquals(listOf("f1"), spaceRes.map { it.recipe.id })
+
+        // Multi-word "latte di cocco" matches ONLY curry, not Besciamella (plain Latte)
+        val multiRes = suggestRecipesForTonight(listOf(frittata, curry, latteSolo), pantryQuery = "latte di cocco")
+        assertEquals(listOf("c1"), multiRes.map { it.recipe.id })
+    }
+
+    // --- Issue #92: In-place shopping item edit with override migration & duplicate merge ---
+
+    @Test
+    fun updateShoppingItemInList_preservesMetadataMigratesOverrideAndMergesDuplicates() {
+        val items = listOf(
+            ShoppingItem(id = "s1", name = "Pane", amount = 200.0, unit = "g", checked = true, recipeTitle = "Bruschetta"),
+            ShoppingItem(id = "s2", name = "Latte intero", amount = 500.0, unit = "ml", checked = false, recipeTitle = "Crema")
+        )
+        val overrides = mapOf("pane" to ShoppingAisle.ALTRO)
+
+        // 1) In-place quantity & name update preserves checked, recipeTitle, and migrates override
+        val edited = updateShoppingItemInList(items, overrides, "s1", "500 g Pane integrale")!!
+        assertFalse(edited.mergedWithExisting)
+        assertEquals(2, edited.items.size)
+        assertEquals("s1", edited.items[0].id)
+        assertEquals("Pane integrale", edited.items[0].name)
+        assertEquals(500.0, edited.items[0].amount!!, 0.01)
+        assertTrue(edited.items[0].checked)
+        assertEquals("Bruschetta", edited.items[0].recipeTitle)
+        assertEquals(ShoppingAisle.ALTRO, edited.aisleOverrides["pane integrale"])
+        assertFalse("pane" in edited.aisleOverrides)
+
+        // 2) Editing item to match another item merges cleanly without duplicates
+        val merged = updateShoppingItemInList(items, overrides, "s1", "250 ml Latte intero")!!
+        assertTrue(merged.mergedWithExisting)
+        assertEquals(1, merged.items.size)
+        assertEquals("Latte intero", merged.items[0].name)
+        assertEquals(750.0, merged.items[0].amount!!, 0.01)
     }
 }

@@ -500,6 +500,7 @@ fun FogliaApp(
                         aisleOverrides = shoppingAisleOverrides,
                         contentPadding = innerPadding,
                         onAddManualItem = viewModel::addManualShoppingItem,
+                        onUpdateItem = viewModel::updateShoppingItem,
                         onToggleItem = viewModel::toggleShoppingItem,
                         onRemoveItem = viewModel::removeShoppingItem,
                         onChangeItemAisle = viewModel::setShoppingAisleOverride,

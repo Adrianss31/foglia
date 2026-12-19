@@ -187,7 +187,7 @@ fun ImportAiSheet(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Esiste già \"${dupExisting.title}\" nella tua libreria. Scegli se aprire quella esistente, sostituirla (mantenendo foto, note e statistiche) oppure salvare una nuova copia."
+                        "Esiste già \"${dupExisting.title}\" nella tua libreria. Scegli se aprire quella esistente, sostituirla (mantenendo foto, note generali e sui passi, preferito, tag, fonte e statistiche) oppure salvare una nuova copia."
                     )
                     FilledTonalButton(
                         onClick = {

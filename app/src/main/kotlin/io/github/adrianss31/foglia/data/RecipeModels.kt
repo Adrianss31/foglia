@@ -381,18 +381,94 @@ fun findDuplicateRecipeByTitle(recipes: List<Recipe>, title: String): Recipe? {
     return recipes.firstOrNull { normalizeForSearch(it.title) == key }
 }
 
-fun mergeReplacementRecipe(existing: Recipe, incoming: Recipe): Recipe =
-    existing.copy(
+fun preserveStepNotesForReplacement(
+    oldSteps: List<RecipeStep>,
+    newSteps: List<RecipeStep>
+): List<RecipeStep> {
+    if (oldSteps.isEmpty() || newSteps.isEmpty()) return newSteps
+    val oldNormalized = oldSteps.map { normalizeStepForMatching(it.text) }
+    val newNormalized = newSteps.map { normalizeStepForMatching(it.text) }
+
+    val usedOldIndices = mutableSetOf<Int>()
+    val matchedNotes = arrayOfNulls<String>(newSteps.size)
+
+    // Pass 1: exact normalized text match
+    for (newIdx in newNormalized.indices) {
+        if (newSteps[newIdx].note.isNotBlank()) {
+            matchedNotes[newIdx] = newSteps[newIdx].note
+            continue
+        }
+        val target = newNormalized[newIdx]
+        val oldIdx = oldNormalized.indices.firstOrNull { it !in usedOldIndices && oldNormalized[it] == target }
+        if (oldIdx != null) {
+            usedOldIndices += oldIdx
+            matchedNotes[newIdx] = oldSteps[oldIdx].note
+        }
+    }
+
+    // Pass 2: high token-similarity match for mildly edited steps that carry a note
+    for (newIdx in newNormalized.indices) {
+        if (matchedNotes[newIdx] != null) continue
+        val newTokens = stepWordTokens(newNormalized[newIdx])
+        if (newTokens.isEmpty()) continue
+        var bestIdx = -1
+        var bestScore = 0.0
+        for (oldIdx in oldSteps.indices) {
+            if (oldIdx in usedOldIndices || oldSteps[oldIdx].note.isBlank()) continue
+            val oldTokens = stepWordTokens(oldNormalized[oldIdx])
+            if (oldTokens.isEmpty()) continue
+            val inter = newTokens.intersect(oldTokens).size.toDouble()
+            val union = newTokens.union(oldTokens).size.toDouble()
+            val score = if (union > 0) inter / union else 0.0
+            if (score >= 0.5 && score > bestScore) {
+                bestScore = score
+                bestIdx = oldIdx
+            }
+        }
+        if (bestIdx >= 0) {
+            usedOldIndices += bestIdx
+            matchedNotes[newIdx] = oldSteps[bestIdx].note
+        }
+    }
+
+    // Pass 3: index fallback if same step count and still unmatched
+    if (oldSteps.size == newSteps.size) {
+        for (i in newSteps.indices) {
+            if (matchedNotes[i] == null && i !in usedOldIndices && oldSteps[i].note.isNotBlank()) {
+                usedOldIndices += i
+                matchedNotes[i] = oldSteps[i].note
+            }
+        }
+    }
+
+    return newSteps.mapIndexed { idx, step ->
+        val note = matchedNotes[idx].orEmpty()
+        if (note.isNotBlank() && step.note.isBlank()) step.copy(note = note) else step
+    }
+}
+
+fun mergeReplacementRecipe(existing: Recipe, incoming: Recipe): Recipe {
+    val preservedSource = if (
+        incoming.source.isBlank() ||
+        incoming.source == "Da AI" ||
+        (existing.source == "Personale" && incoming.source.startsWith("Da "))
+    ) {
+        existing.source
+    } else {
+        incoming.source
+    }
+    return existing.copy(
         title = incoming.title,
         category = incoming.category,
-        source = incoming.source,
+        source = preservedSource,
         timeMin = incoming.timeMin,
         baseServings = incoming.baseServings,
         ingredients = incoming.ingredients,
-        steps = incoming.steps,
-        tags = incoming.tags,
+        steps = preserveStepNotesForReplacement(existing.steps, incoming.steps),
+        tags = incoming.tags.ifEmpty { existing.tags },
         note = incoming.note.ifBlank { existing.note }
     )
+}
 
 private fun significantIngredientStems(ingredient: Ingredient): List<String> {
     return WORD_TOKEN_REGEX.findAll(normalizeForSearch(ingredient.name))
@@ -744,7 +820,7 @@ private val STEP_UNIT_QUANTITY_REGEX = Regex(
 )
 
 private val STEP_BARE_NUM_WORD_REGEX = Regex(
-    """(?<![\p{L}\d/.,])($NUM_TOKEN)(\s+)([\p{L}]{3,})(?![\p{L}\d])""",
+    """(?<![\p{L}\d/.,])($NUM_TOKEN)(?:\s*[-–—]\s*($NUM_TOKEN))?(\s+)([\p{L}]{3,})(?![\p{L}\d])""",
     RegexOption.IGNORE_CASE
 )
 
@@ -795,19 +871,29 @@ fun scaleStepText(
 
     if (ingredientWords.isEmpty()) return afterUnits
 
-    // Step 2: scale "<num> <ingredientWord>" ONLY when the word matches a known ingredient of this recipe
+    // Step 2: scale "<num>[-<num>] <ingredientWord>" ONLY when the word matches a known ingredient of this recipe
     val unitSet = UNIT_LIST.split("|").map { it.lowercase() }.toSet()
     return STEP_BARE_NUM_WORD_REGEX.replace(afterUnits) { m ->
-        val rawNum = m.groupValues[1]
-        val spacing = m.groupValues[2]
-        val word = m.groupValues[3]
+        val rawMin = m.groupValues[1]
+        val rawMax = m.groupValues[2]
+        val spacing = m.groupValues[3]
+        val word = m.groupValues[4]
         val lowerWord = word.lowercase()
         if (lowerWord in unitSet || lowerWord in NON_SCALABLE_WORDS || lowerWord !in ingredientWords) {
             return@replace m.value
         }
-        val numVal = parseFractionToken(rawNum) ?: return@replace m.value
-        val scaled = formatScaledAmount(numVal, factor)
-        if (scaled.isEmpty()) m.value else "$scaled$spacing$word"
+        val minVal = parseFractionToken(rawMin) ?: return@replace m.value
+        val scaledMin = formatScaledAmount(minVal, factor)
+        if (scaledMin.isEmpty()) return@replace m.value
+        val scaledPart = if (rawMax.isNotBlank()) {
+            val maxVal = parseFractionToken(rawMax) ?: return@replace m.value
+            val scaledMax = formatScaledAmount(maxVal, factor)
+            if (scaledMax.isEmpty()) return@replace m.value
+            "$scaledMin–$scaledMax"
+        } else {
+            scaledMin
+        }
+        "$scaledPart$spacing$word"
     }
 }
 
@@ -1269,12 +1355,7 @@ fun toFogliaMarkdown(recipe: Recipe, includeNotes: Boolean = false): String {
 
     sb.appendLine("## Ingredienti")
     recipe.ingredients.forEach { ing ->
-        val qty = formatIngredientQuantity(ing, 1.0)
-        if (qty.isNotBlank()) {
-            sb.appendLine("- $qty ${ing.name}")
-        } else {
-            sb.appendLine("- ${ing.name}")
-        }
+        sb.appendLine("- ${formatExactIngredientLine(ing)}")
     }
     sb.appendLine()
 
@@ -1521,6 +1602,61 @@ fun inferShoppingAisle(name: String): ShoppingAisle {
     }
 }
 
+data class ShoppingItemUpdateResult(
+    val items: List<ShoppingItem>,
+    val aisleOverrides: Map<String, ShoppingAisle>,
+    val mergedWithExisting: Boolean
+)
+
+fun updateShoppingItemInList(
+    items: List<ShoppingItem>,
+    aisleOverrides: Map<String, ShoppingAisle>,
+    itemId: String,
+    rawText: String
+): ShoppingItemUpdateResult? {
+    val targetIdx = items.indexOfFirst { it.id == itemId }
+    if (targetIdx < 0) return null
+    val parsed = parseManualShoppingItem(rawText) ?: return null
+    val existing = items[targetIdx]
+    val edited = existing.copy(
+        name = parsed.name,
+        amount = parsed.amount,
+        maxAmount = parsed.maxAmount,
+        unit = parsed.unit
+    )
+
+    val oldKey = normalizeAisleOverrideKey(existing.name)
+    val newKey = normalizeAisleOverrideKey(edited.name)
+    val updatedOverrides = if (oldKey != newKey && oldKey in aisleOverrides) {
+        val prevAisle = aisleOverrides.getValue(oldKey)
+        val stillUsedByOther = items.any { it.id != itemId && normalizeAisleOverrideKey(it.name) == oldKey }
+        buildMap {
+            putAll(aisleOverrides)
+            if (!stillUsedByOther) remove(oldKey)
+            if (newKey !in this) put(newKey, prevAisle)
+        }
+    } else {
+        aisleOverrides
+    }
+
+    val others = items.filterNot { it.id == itemId }
+    val merged = mergeShoppingItems(others, listOf(edited))
+    return if (merged.size == others.size) {
+        ShoppingItemUpdateResult(
+            items = merged,
+            aisleOverrides = updatedOverrides,
+            mergedWithExisting = true
+        )
+    } else {
+        val inPlace = items.toMutableList().apply { set(targetIdx, edited) }
+        ShoppingItemUpdateResult(
+            items = inPlace,
+            aisleOverrides = updatedOverrides,
+            mergedWithExisting = false
+        )
+    }
+}
+
 fun formatShoppingListText(
     items: List<ShoppingItem>,
     aisleOverrides: Map<String, ShoppingAisle> = emptyMap()
@@ -1630,66 +1766,83 @@ fun suggestRecipesForTonight(
     limit: Int = 3
 ): List<RecipeSuggestion> {
     if (recipes.isEmpty()) return emptyList()
-    val pantryTerms = pantryQuery
-        .split(",", ";", "\n")
-        .map { it.trim() }
-        .mapNotNull { raw ->
-            val norm = normalizeForSearch(raw)
-            if (norm.length < 2) return@mapNotNull null
-            val stems = WORD_TOKEN_REGEX.findAll(norm)
-                .map { italianWordStem(it.value) }
-                .distinct()
-                .toList()
-            if (stems.isEmpty()) null else raw to stems
-        }
+    val hasExplicitSeparator = pantryQuery.any { it == ',' || it == ';' || it == '\n' }
+    fun parseTermsFromChunks(chunks: List<String>): List<Pair<String, List<String>>> =
+        chunks.map { it.trim() }
+            .mapNotNull { raw ->
+                val norm = normalizeForSearch(raw)
+                if (norm.length < 2) return@mapNotNull null
+                val stems = WORD_TOKEN_REGEX.findAll(norm)
+                    .map { italianWordStem(it.value) }
+                    .distinct()
+                    .toList()
+                if (stems.isEmpty()) null else raw to stems
+            }
+
+    val primaryTerms = parseTermsFromChunks(pantryQuery.split(",", ";", "\n"))
 
     val candidates = recipes.filter { r ->
         maxTimeMin == null || r.timeMin <= maxTimeMin
     }
     if (candidates.isEmpty()) return emptyList()
 
-    val scored = candidates.mapNotNull { r ->
-        val matched = if (pantryTerms.isEmpty()) {
-            emptyList()
-        } else {
-            pantryTerms.mapNotNull { (rawTerm, termStems) ->
-                val matchedIng = r.ingredients.firstOrNull { textMatchesPantryTokens(it.name, termStems) }
-                when {
-                    matchedIng != null -> matchedIng.name
-                    textMatchesPantryTokens(r.title, termStems) -> rawTerm
-                    else -> null
-                }
-            }.distinct()
-        }
-        if (pantryTerms.isNotEmpty() && matched.isEmpty()) {
-            return@mapNotNull null
-        }
-
-        val daysSinceCooked = r.lastCookedAt?.let { last ->
-            ((nowMs - last).coerceAtLeast(0L) / 86_400_000L).toInt()
-        }
-        val freshnessScore = when {
-            daysSinceCooked == null -> 30
-            daysSinceCooked >= 14 -> 25 + (daysSinceCooked.coerceAtMost(60) / 3)
-            daysSinceCooked >= 7 -> 15
-            else -> 0
-        }
-        val favBoost = if (r.favorite) 6 else 0
-        val speedBoost = if (r.timeMin <= 20) 5 else 0
-        val score = matched.size * 50 + freshnessScore + favBoost + speedBoost
-
-        val reason = when {
-            matched.isNotEmpty() -> {
-                val label = if (matched.size == 1) "1 ingrediente in frigo" else "${matched.size} ingredienti in frigo"
-                "$label (${matched.joinToString(", ")})"
+    fun scoreWithTerms(terms: List<Pair<String, List<String>>>): List<Pair<Int, RecipeSuggestion>> {
+        return candidates.mapNotNull { r ->
+            val matched = if (terms.isEmpty()) {
+                emptyList()
+            } else {
+                terms.mapNotNull { (rawTerm, termStems) ->
+                    val matchedIng = r.ingredients.firstOrNull { textMatchesPantryTokens(it.name, termStems) }
+                    when {
+                        matchedIng != null -> matchedIng.name
+                        textMatchesPantryTokens(r.title, termStems) -> rawTerm
+                        else -> null
+                    }
+                }.distinct()
             }
-            daysSinceCooked == null -> "Mai provata · ${r.timeMin} min"
-            daysSinceCooked >= 7 -> "Non la cucini da $daysSinceCooked giorni"
-            r.timeMin <= 20 -> "Pronta in ${r.timeMin} min"
-            else -> "Ottima idea per stasera · ${r.timeMin} min"
-        }
+            if (terms.isNotEmpty() && matched.isEmpty()) {
+                return@mapNotNull null
+            }
 
-        score to RecipeSuggestion(recipe = r, matchedIngredients = matched, reason = reason)
+            val daysSinceCooked = r.lastCookedAt?.let { last ->
+                ((nowMs - last).coerceAtLeast(0L) / 86_400_000L).toInt()
+            }
+            val freshnessScore = when {
+                daysSinceCooked == null -> 30
+                daysSinceCooked >= 14 -> 25 + (daysSinceCooked.coerceAtMost(60) / 3)
+                daysSinceCooked >= 7 -> 15
+                else -> 0
+            }
+            val favBoost = if (r.favorite) 6 else 0
+            val speedBoost = if (r.timeMin <= 20) 5 else 0
+            val score = matched.size * 50 + freshnessScore + favBoost + speedBoost
+
+            val reason = when {
+                matched.isNotEmpty() -> {
+                    val label = if (matched.size == 1) "1 ingrediente in frigo" else "${matched.size} ingredienti in frigo"
+                    "$label (${matched.joinToString(", ")})"
+                }
+                daysSinceCooked == null -> "Mai provata · ${r.timeMin} min"
+                daysSinceCooked >= 7 -> "Non la cucini da $daysSinceCooked giorni"
+                r.timeMin <= 20 -> "Pronta in ${r.timeMin} min"
+                else -> "Ottima idea per stasera · ${r.timeMin} min"
+            }
+
+            score to RecipeSuggestion(recipe = r, matchedIngredients = matched, reason = reason)
+        }
+    }
+
+    var scored = scoreWithTerms(primaryTerms)
+    if (scored.isEmpty() && !hasExplicitSeparator && primaryTerms.size == 1 && primaryTerms[0].second.size > 1) {
+        val wordTerms = parseTermsFromChunks(
+            pantryQuery.trim().split(Regex("""\s+""")).filter { w ->
+                val norm = normalizeForSearch(w)
+                norm.length >= 2 && norm !in INGREDIENT_STOPWORDS
+            }
+        )
+        if (wordTerms.isNotEmpty()) {
+            scored = scoreWithTerms(wordTerms)
+        }
     }
 
     return scored

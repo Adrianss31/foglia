@@ -59,6 +59,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -123,14 +124,29 @@ fun LibraryScreen(
         core + usedExtra
     }
 
-    val hasActiveFilters = selectedFilter != "all" || selectedTag != null || searchQuery.isNotBlank()
+    LaunchedEffect(visibleCategories, selectedFilter) {
+        if (selectedFilter in ALL_CATEGORIES && selectedFilter !in visibleCategories) {
+            selectedFilter = "all"
+        }
+    }
+    LaunchedEffect(availableTags, selectedTag) {
+        val tag = selectedTag
+        if (tag != null && availableTags.none { it.first == tag }) {
+            selectedTag = null
+        }
+    }
 
-    val filtered = remember(recipes, searchQuery, selectedFilter, selectedTag, onlyFavorites, sortOrder) {
+    val effectiveFilter = if (selectedFilter in ALL_CATEGORIES && selectedFilter !in visibleCategories) "all" else selectedFilter
+    val effectiveTag = selectedTag?.takeIf { tag -> availableTags.any { it.first == tag } }
+
+    val hasActiveFilters = effectiveFilter != "all" || effectiveTag != null || searchQuery.isNotBlank()
+
+    val filtered = remember(recipes, searchQuery, effectiveFilter, effectiveTag, onlyFavorites, sortOrder) {
         val base = recipes.filter { r ->
             if (onlyFavorites && !r.favorite) return@filter false
-            if (selectedFilter == "fast" && r.timeMin > 20) return@filter false
-            if (selectedFilter in ALL_CATEGORIES && r.category != selectedFilter) return@filter false
-            if (selectedTag != null && !recipeHasNormalizedTag(r, selectedTag!!)) return@filter false
+            if (effectiveFilter == "fast" && r.timeMin > 20) return@filter false
+            if (effectiveFilter in ALL_CATEGORIES && r.category != effectiveFilter) return@filter false
+            if (effectiveTag != null && !recipeHasNormalizedTag(r, effectiveTag)) return@filter false
             if (searchQuery.isNotBlank() && !matchesRecipeSearch(r, searchQuery)) return@filter false
             true
         }
@@ -496,10 +512,18 @@ fun LibraryScreen(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(34.dp)
                 )
+                val hasAnyFavorites = remember(recipes) { recipes.any { it.favorite } }
+                val emptyMessage = when {
+                    onlyFavorites && !hasAnyFavorites -> "Nessuna ricetta preferita."
+                    onlyFavorites && hasActiveFilters -> "Nessuna preferita corrisponde ai filtri attivi."
+                    hasActiveFilters -> "Nessuna ricetta corrisponde ai filtri attivi."
+                    else -> "Nessuna ricetta trovata."
+                }
                 Text(
-                    if (onlyFavorites) "Nessuna ricetta preferita." else "Nessuna ricetta trovata.",
+                    emptyMessage,
                     style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
                 )
             }
         } else if (gridMode) {
