@@ -438,6 +438,13 @@ class AppHubBackupProvider : ContentProvider() {
                     }
                 }
 
+                if (stagedEntries.isEmpty()) {
+                    throw IOException("Archivio di ripristino vuoto o non valido")
+                }
+                if ("files/foglia_recipes.json" !in seenEntries) {
+                    throw IOException("Archivio di ripristino privo del file principale (files/foglia_recipes.json)")
+                }
+
                 val backedUpOriginals = mutableListOf<Pair<File, File>>()
                 val createdLiveFiles = mutableListOf<File>()
 

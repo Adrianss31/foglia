@@ -184,12 +184,14 @@ internal object AtomicJsonStorage {
             }
             val valid = mutableListOf<Recipe>()
             val invalidReasons = mutableListOf<String>()
+            val seenIds = HashSet<String>()
             backup.recipes.forEachIndexed { idx, r ->
                 val label = r.title.trim().ifEmpty { "Ricetta #${idx + 1}" }
                 when {
                     r.id.isBlank() -> invalidReasons += "$label (ID mancante)"
                     r.title.isBlank() -> invalidReasons += "$label (titolo vuoto)"
                     r.baseServings <= 0 -> invalidReasons += "$label (porzioni non valide: ${r.baseServings})"
+                    !seenIds.add(r.id) -> invalidReasons += "$label (ID duplicato: ${r.id})"
                     else -> valid += r
                 }
             }

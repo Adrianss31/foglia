@@ -90,8 +90,8 @@ enum class BackupImportMode {
 }
 
 fun mergeBackupRecipes(existing: List<Recipe>, incoming: List<Recipe>): List<Recipe> {
-    val existingIds = existing.mapTo(HashSet()) { it.id }
-    val newOnly = incoming.filter { it.id !in existingIds }
+    val seenIds = existing.mapTo(HashSet()) { it.id }
+    val newOnly = incoming.filter { it.id.isNotBlank() && seenIds.add(it.id) }
     return existing + newOnly
 }
 
@@ -149,6 +149,7 @@ data class ActiveTimer(
     val endAtEpochMs: Long? = null,
     val recipeId: String? = null,
     val stepIndex: Int? = null,
+    val stepTimerIndex: Int? = null,
     val promptDismissed: Boolean = false
 )
 
@@ -693,7 +694,7 @@ fun isIngredientSubheader(rawLine: String): Boolean {
     return false
 }
 
-private const val NUM_TOKEN = """(?:\d+\s+[½¼¾⅓⅔⅛]|\d+[½¼¾⅓⅔⅛]|\d+\s+\d+/\d+|\d+/\d+|\d+(?:[.,]\d+)?|[½¼¾⅓⅔⅛])"""
+private const val NUM_TOKEN = """(?:\d+\s+[½¼¾⅓⅔⅛]|\d+[½¼¾⅓⅔⅛]|\d+\s+\d+/\d+|\d+/\d+|[1-9]\d{0,2}(?:\.\d{3})+(?:,\d+)?|\d+(?:[.,]\d+)?|[½¼¾⅓⅔⅛])"""
 
 private val UNIT_LIST = listOf(
     "cucchiaini", "cucchiaino", "cucchiai", "cucchiaio",
@@ -745,7 +746,9 @@ private fun durationToSeconds(value: Int, unit: String): Int {
     }
 }
 
-private fun parseFractionToken(raw: String): Double? {
+private val ITALIAN_THOUSANDS_REGEX = Regex("""^[1-9]\d{0,2}(?:\.\d{3})+(?:,\d+)?$""")
+
+internal fun parseFractionToken(raw: String): Double? {
     val s = raw.trim()
     val unicodeMap = mapOf(
         '½' to 0.5,
@@ -780,6 +783,11 @@ private fun parseFractionToken(raw: String): Double? {
         val num = asciiFrac.groupValues[1].toDoubleOrNull() ?: return null
         val den = asciiFrac.groupValues[2].toDoubleOrNull()?.takeIf { it != 0.0 } ?: return null
         return num / den
+    }
+
+    // Italian thousands separator like "1.000", "1.500", "1.000,5"
+    if (ITALIAN_THOUSANDS_REGEX.matches(s)) {
+        return s.replace(".", "").replace(",", ".").toDoubleOrNull()
     }
 
     return s.replace(',', '.').toDoubleOrNull()
@@ -1128,8 +1136,45 @@ internal fun normalizeCategoryOrNull(raw: String): String? {
     }
 }
 
+private val CODE_FENCE_LINE_REGEX = Regex("""^(?:```|~~~).*$""")
+private val H1_HEADING_REGEX = Regex("""^#\s+\S""")
+
+private fun preprocessLLMRawLines(raw: String): List<String> {
+    val withoutFences = raw.lines()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && !CODE_FENCE_LINE_REGEX.matches(it) }
+    if (withoutFences.size < 3) return withoutFences
+
+    val firstIngIdx = withoutFences.indexOfFirst {
+        Regex("""^#*\s*\*?\*?ingredienti""", RegexOption.IGNORE_CASE).containsMatchIn(it)
+    }
+    val searchLimit = if (firstIngIdx > 0) firstIngIdx else withoutFences.size
+
+    // If an explicit H1 title ("# Titolo") appears before Ingredienti, discard any conversational preamble above it
+    val h1Idx = (0 until searchLimit).firstOrNull { idx ->
+        H1_HEADING_REGEX.containsMatchIn(withoutFences[idx])
+    }
+    if (h1Idx != null && h1Idx > 0) {
+        return withoutFences.drop(h1Idx)
+    }
+
+    // Without H1, drop a single obvious conversational preamble line ending with ":" before the real title
+    val firstLine = withoutFences[0]
+    val secondLow = withoutFences[1].lowercase()
+    val secondIsMetadataOrSection = secondLow.startsWith("porzioni:") ||
+        secondLow.startsWith("tempo:") ||
+        secondLow.startsWith("categoria:") ||
+        secondLow.startsWith("tag:") ||
+        Regex("""^#*\s*\*?\*?ingredienti""").containsMatchIn(secondLow)
+    if (firstLine.endsWith(":") && !secondIsMetadataOrSection && withoutFences.size >= 4) {
+        return withoutFences.drop(1)
+    }
+
+    return withoutFences
+}
+
 fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
-    val lines = raw.lines().map { it.trim() }.filter { it.isNotEmpty() }
+    val lines = preprocessLLMRawLines(raw)
     if (lines.size < 3) return null
 
     var title = lines[0].replace(Regex("""^#+\s*"""), "").replace("**", "").trim()

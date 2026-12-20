@@ -375,7 +375,11 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun duplicateRecipe(recipeId: String): Recipe? {
         val original = _recipes.value.firstOrNull { it.id == recipeId } ?: return null
-        val copy = createRecipeCopy(original)
+        return duplicateRecipeDraft(original)
+    }
+
+    fun duplicateRecipeDraft(draft: Recipe): Recipe {
+        val copy = createRecipeCopy(draft)
         persistRecipes(listOf(copy) + _recipes.value)
         showSnackbar("Duplicata: ${copy.title}")
         return copy
@@ -631,8 +635,14 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // Timers
-    fun startTimer(seconds: Int, label: String, recipeId: String? = null, stepIndex: Int? = null) {
-        val created = TimerManager.startTimer(appCtx, seconds, label, recipeId, stepIndex)
+    fun startTimer(
+        seconds: Int,
+        label: String,
+        recipeId: String? = null,
+        stepIndex: Int? = null,
+        stepTimerIndex: Int? = null
+    ) {
+        val created = TimerManager.startTimer(appCtx, seconds, label, recipeId, stepIndex, stepTimerIndex)
         if (created) {
             showSnackbar("Timer avviato: ${formatDurationShort(seconds)}")
         } else {

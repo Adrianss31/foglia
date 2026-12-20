@@ -55,10 +55,18 @@ object TimerManager {
         timers: List<ActiveTimer>,
         recipeId: String?,
         stepIndex: Int?,
-        totalSec: Int
+        totalSec: Int,
+        stepTimerIndex: Int? = null
     ): ActiveTimer? {
         if (recipeId == null || stepIndex == null) return null
-        return timers.firstOrNull { !it.finished && it.recipeId == recipeId && it.stepIndex == stepIndex && it.totalSec == totalSec }
+        return timers.firstOrNull { t ->
+            if (t.finished || t.recipeId != recipeId || t.stepIndex != stepIndex) return@firstOrNull false
+            if (stepTimerIndex != null) {
+                t.stepTimerIndex == stepTimerIndex || (t.stepTimerIndex == null && t.totalSec == totalSec)
+            } else {
+                t.totalSec == totalSec
+            }
+        }
     }
 
     fun startTimer(
@@ -66,11 +74,12 @@ object TimerManager {
         seconds: Int,
         label: String,
         recipeId: String? = null,
-        stepIndex: Int? = null
+        stepIndex: Int? = null,
+        stepTimerIndex: Int? = null
     ): Boolean {
         ensureInitialized(context)
         val safeSec = seconds.coerceAtLeast(1)
-        if (findDuplicateActiveStepTimer(_timers.value, recipeId, stepIndex, safeSec) != null) {
+        if (findDuplicateActiveStepTimer(_timers.value, recipeId, stepIndex, safeSec, stepTimerIndex) != null) {
             return false
         }
         val now = System.currentTimeMillis()
@@ -85,6 +94,7 @@ object TimerManager {
             endAtEpochMs = now + safeSec * 1000L,
             recipeId = recipeId,
             stepIndex = stepIndex,
+            stepTimerIndex = stepTimerIndex,
             promptDismissed = false
         )
         _timers.update { listOf(timer) + it }

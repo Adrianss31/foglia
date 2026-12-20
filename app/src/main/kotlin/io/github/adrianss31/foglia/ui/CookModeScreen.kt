@@ -99,6 +99,7 @@ import io.github.adrianss31.foglia.data.ActiveTimer
 import io.github.adrianss31.foglia.data.Recipe
 import io.github.adrianss31.foglia.data.RecipeStep
 import io.github.adrianss31.foglia.data.detectStepIngredientFraction
+import io.github.adrianss31.foglia.timer.TimerManager
 import io.github.adrianss31.foglia.data.formatClock
 import io.github.adrianss31.foglia.data.formatDurationShort
 import io.github.adrianss31.foglia.data.formatStepIngredientQuantity
@@ -131,7 +132,7 @@ fun CookModeScreen(
     onStepChanged: (Int) -> Unit = {},
     onClose: () -> Unit,
     onToggleIngredient: (Int) -> Unit,
-    onStartTimer: (Int, String, Int) -> Unit,
+    onStartTimer: (Int, String, Int, Int) -> Unit,
     onToggleTimer: (String) -> Unit,
     onAddMinuteTimer: (String) -> Unit,
     onRemoveTimer: (String) -> Unit,
@@ -878,7 +879,7 @@ private fun CookStepIngredientsAndTimers(
     checkedIndices: Set<Int>,
     timers: List<ActiveTimer>,
     onToggleIngredient: (Int) -> Unit,
-    onStartTimer: (Int, String, Int) -> Unit,
+    onStartTimer: (Int, String, Int, Int) -> Unit,
     onToggleTimer: (String) -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
@@ -936,16 +937,20 @@ private fun CookStepIngredientsAndTimers(
                     timerSubIndex = tIdx,
                     totalStepTimers = stepTimers.size
                 )
-                val activeTimer = timers.firstOrNull {
-                    !it.finished && it.recipeId == recipe.id && it.stepIndex == pageIdx && it.totalSec == sec
-                }
+                val activeTimer = TimerManager.findDuplicateActiveStepTimer(
+                    timers = timers,
+                    recipeId = recipe.id,
+                    stepIndex = pageIdx,
+                    totalSec = sec,
+                    stepTimerIndex = tIdx
+                )
                 Button(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         if (activeTimer != null) {
                             onToggleTimer(activeTimer.id)
                         } else {
-                            onStartTimer(sec, timerLabel, pageIdx)
+                            onStartTimer(sec, timerLabel, pageIdx, tIdx)
                         }
                     },
                     colors = ButtonDefaults.buttonColors(

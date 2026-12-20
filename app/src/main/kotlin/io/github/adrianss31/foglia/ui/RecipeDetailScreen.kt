@@ -105,7 +105,7 @@ fun RecipeDetailScreen(
     onEditStepNote: (Int) -> Unit,
     onAdjustServings: (Int) -> Unit,
     onToggleIngredient: (Int) -> Unit,
-    onStartTimer: (Int, String, Int) -> Unit,
+    onStartTimer: (Int, String, Int, Int) -> Unit,
     onStartCookAtStep: (Int) -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
@@ -613,7 +613,8 @@ fun RecipeDetailScreen(
                                                         timerSubIndex = tIdx,
                                                         totalStepTimers = stepTimers.size
                                                     ),
-                                                    idx
+                                                    idx,
+                                                    tIdx
                                                 )
                                             },
                                             color = MaterialTheme.colorScheme.tertiaryContainer,

@@ -1438,4 +1438,158 @@ class FogliaReliabilityTest {
         assertEquals("Latte intero", merged.items[0].name)
         assertEquals(750.0, merged.items[0].amount!!, 0.01)
     }
+
+    // --- Issue #93: Strip markdown code fences & LLM conversational preamble ---
+
+    @Test
+    fun parseLLMRecipeDetailed_stripsCodeFencesAndConversationalPreamble() {
+        val fenced = """
+            ```markdown
+            # Pasta al Pomodoro
+            Porzioni: 2 | Tempo: 15 min | Categoria: Primi
+
+            ## Ingredienti
+            - 200 g Pasta
+            - 300 g Passata di pomodoro
+
+            ## Preparazione
+            1. Cuoci la pasta al dente. [timer: 9 min]
+            2. Condisci con il sugo caldo.
+            ```
+        """.trimIndent()
+        val parsedFenced = parseLLMRecipeDetailed(fenced)
+        assertNotNull(parsedFenced)
+        assertEquals("Pasta al Pomodoro", parsedFenced!!.recipe.title)
+        assertEquals(2, parsedFenced.recipe.steps.size)
+        assertFalse(parsedFenced.recipe.steps.any { it.text.contains("```") })
+
+        val withPreamble = """
+            Certo! Ecco la ricetta che hai chiesto:
+
+            # Risotto allo Zafferano
+            Porzioni: 4 | Tempo: 25 min | Categoria: Primi
+
+            ## Ingredienti
+            - 320 g Riso Carnaroli
+
+            ## Preparazione
+            1. Tosta il riso e porta a cottura. [timer: 16 min]
+        """.trimIndent()
+        val parsedPreamble = parseLLMRecipeDetailed(withPreamble)
+        assertNotNull(parsedPreamble)
+        assertEquals("Risotto allo Zafferano", parsedPreamble!!.recipe.title)
+        assertEquals(1, parsedPreamble.recipe.steps.size)
+    }
+
+    // --- Issue #94: Italian thousands separator ("1.000 g", "1.500 ml", "1.000,5") ---
+
+    @Test
+    fun parseFractionTokenAndIngredients_handlesItalianThousandsAndDecimals() {
+        assertEquals(1000.0, parseFractionToken("1.000")!!, 0.001)
+        assertEquals(1500.0, parseFractionToken("1.500")!!, 0.001)
+        assertEquals(1000.5, parseFractionToken("1.000,5")!!, 0.001)
+        assertEquals(1.5, parseFractionToken("1,5")!!, 0.001)
+        assertEquals(0.5, parseFractionToken("0,5")!!, 0.001)
+        assertEquals(1.5, parseFractionToken("1.5")!!, 0.001)
+        assertEquals(0.125, parseFractionToken("0.125")!!, 0.0001)
+
+        val flour = parseIngredientLine("- 1.000 g Farina")
+        assertEquals(1000.0, flour.amount!!, 0.001)
+        assertEquals("g", flour.unit)
+        assertEquals("Farina", flour.name)
+
+        val broth = parseIngredientLine("- 1.500 ml Brodo")
+        assertEquals(1500.0, broth.amount!!, 0.001)
+        assertEquals("ml", broth.unit)
+
+        val scaledStep = scaleStepText("Aggiungi 1.000 ml di acqua calda.", factor = 2.0)
+        assertEquals("Aggiungi 2000 ml di acqua calda.", scaledStep)
+    }
+
+    // --- Issue #95: Backup JSON rejects duplicate recipe IDs inside the file ---
+
+    @Test
+    fun parseValidatedBackupDetailed_andMergeBackupRecipes_rejectInternalDuplicateIds() {
+        val dupBackup = FogliaBackup(
+            app = "Foglia",
+            version = 3,
+            recipes = listOf(
+                Recipe(id = "dup-1", title = "Prima Copia"),
+                Recipe(id = "dup-1", title = "Seconda Copia"),
+                Recipe(id = "ok-2", title = "Ricetta Valida")
+            )
+        )
+        val parsed = AtomicJsonStorage.parseValidatedBackupDetailed(json.encodeToString(dupBackup), json)
+        assertNotNull(parsed)
+        assertEquals(listOf("dup-1", "ok-2"), parsed!!.validRecipes.map { it.id })
+        assertEquals(1, parsed.invalidReasons.size)
+        assertTrue(parsed.invalidReasons.first().contains("ID duplicato"))
+
+        val merged = mergeBackupRecipes(emptyList(), dupBackup.recipes)
+        assertEquals(listOf("dup-1", "ok-2"), merged.map { it.id })
+    }
+
+    // --- Issue #96: AppHub restore rejects empty ZIP, non-ZIP garbage, and missing main file ---
+
+    @Test
+    fun restoreZipAtomically_rejectsEmptyZipNonZipAndMissingRecipesFile() {
+        val dataRoot = tempFolder.newFolder("apphub_empty_test")
+        val filesDir = File(dataRoot, "files").apply { mkdirs() }
+        val origRecipes = File(filesDir, "foglia_recipes.json").apply { writeText("KEEP_ME") }
+        val allowed = setOf("files", "databases", "shared_prefs")
+
+        // 1) Non-ZIP random bytes
+        val garbage = File(tempFolder.root, "garbage.bin").apply { writeText("not a zip archive at all!") }
+        assertTrue(runCatching { AppHubBackupProvider.restoreZipAtomically(garbage, dataRoot, allowed) }.isFailure)
+        assertEquals("KEEP_ME", origRecipes.readText())
+
+        // 2) Valid empty ZIP
+        val emptyZip = File(tempFolder.root, "empty.zip")
+        ZipOutputStream(FileOutputStream(emptyZip)).use { /* no entries */ }
+        assertTrue(runCatching { AppHubBackupProvider.restoreZipAtomically(emptyZip, dataRoot, allowed) }.isFailure)
+        assertEquals("KEEP_ME", origRecipes.readText())
+
+        // 3) ZIP missing files/foglia_recipes.json
+        val noRecipesZip = File(tempFolder.root, "no_recipes.zip")
+        ZipOutputStream(FileOutputStream(noRecipesZip)).use { zos ->
+            zos.putNextEntry(ZipEntry("files/foglia_prefs.json"))
+            zos.write("{}".toByteArray())
+            zos.closeEntry()
+        }
+        assertTrue(runCatching { AppHubBackupProvider.restoreZipAtomically(noRecipesZip, dataRoot, allowed) }.isFailure)
+        assertEquals("KEEP_ME", origRecipes.readText())
+    }
+
+    // --- Issue #98: Stable step timer identity (recipeId + stepIndex + stepTimerIndex) ---
+
+    @Test
+    fun findDuplicateActiveStepTimer_distinguishesSameDurationSubTimersAndSurvivesAddMinute() {
+        val firstTenMin = ActiveTimer(
+            id = "t1", label = "Passo 1.1", totalSec = 600, remainingSec = 580,
+            running = true, finished = false, recipeId = "r1", stepIndex = 0, stepTimerIndex = 0
+        )
+        // Same step, same duration (600s), different subIndex (1) -> NOT a duplicate!
+        assertNull(TimerManager.findDuplicateActiveStepTimer(listOf(firstTenMin), "r1", 0, 600, stepTimerIndex = 1))
+        // Same subIndex (0) -> IS a duplicate
+        assertEquals("t1", TimerManager.findDuplicateActiveStepTimer(listOf(firstTenMin), "r1", 0, 600, stepTimerIndex = 0)?.id)
+
+        // After +1m pushes totalSec above original (e.g. 60s -> 120s), still matches subIndex 0!
+        val extended = TimerManager.applyAddMinute(
+            ActiveTimer(
+                id = "t2", label = "Passo 2", totalSec = 60, remainingSec = 60,
+                running = true, finished = false, endAtEpochMs = 1_060_000L,
+                recipeId = "r1", stepIndex = 1, stepTimerIndex = 0
+            ),
+            now = 1_000_000L
+        )
+        assertEquals(120, extended.totalSec)
+        assertEquals("t2", TimerManager.findDuplicateActiveStepTimer(listOf(extended), "r1", 1, 60, stepTimerIndex = 0)?.id)
+
+        // Legacy persisted timer (stepTimerIndex == null) still falls back to totalSec match
+        val legacy = ActiveTimer(
+            id = "t3", label = "Legacy", totalSec = 300, remainingSec = 250,
+            running = true, finished = false, recipeId = "r1", stepIndex = 2, stepTimerIndex = null
+        )
+        assertEquals("t3", TimerManager.findDuplicateActiveStepTimer(listOf(legacy), "r1", 2, 300, stepTimerIndex = 0)?.id)
+    }
 }

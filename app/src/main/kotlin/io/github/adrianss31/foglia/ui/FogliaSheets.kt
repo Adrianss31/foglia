@@ -652,7 +652,7 @@ fun QuickEditSheet(
     recipe: Recipe,
     onDismiss: () -> Unit,
     onSave: (Recipe) -> Unit,
-    onDuplicate: () -> Unit,
+    onDuplicate: (Recipe) -> Unit,
     onDelete: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -663,6 +663,7 @@ fun QuickEditSheet(
     var source by rememberSaveable(recipe.id) { mutableStateOf(recipe.source) }
     var tagsText by rememberSaveable(recipe.id) { mutableStateOf(recipe.tags.joinToString(", ")) }
     var confirmDelete by rememberSaveable(recipe.id) { mutableStateOf(false) }
+    var duplicateError by remember { mutableStateOf<String?>(null) }
 
     val initialIngText = remember(recipe.id, recipe.ingredients) {
         recipe.ingredients.joinToString("\n") { formatExactIngredientLine(it) }
@@ -705,6 +706,47 @@ fun QuickEditSheet(
         )
     }
 
+    val parsedIngLinesResult = remember(ingText, initialIngText, recipe.ingredients) {
+        if (ingText.trim() == initialIngText.trim()) {
+            null
+        } else {
+            parseIngredientLines(ingText)
+        }
+    }
+    val previewParsedIngs = remember(parsedIngLinesResult, recipe.ingredients) {
+        if (parsedIngLinesResult == null) {
+            recipe.ingredients
+        } else {
+            parsedIngLinesResult.ingredients.ifEmpty { recipe.ingredients }
+        }
+    }
+    val skippedIngSubheaders = parsedIngLinesResult?.skippedSubheaders.orEmpty()
+    val previewStepLines = remember(stepsText) {
+        stepsText.lines().map { it.trim() }.filter { it.isNotEmpty() }
+    }
+    val previewParsedSteps = remember(previewStepLines, previewParsedIngs, recipe.steps) {
+        if (previewStepLines.isEmpty()) recipe.steps
+        else rebuildStepsPreservingNotes(recipe.steps, previewStepLines, previewParsedIngs)
+    }
+
+    fun buildEditedRecipe(): Recipe {
+        val cleanTitle = title.trim().ifEmpty { recipe.title }
+        val parsedTags = tagsText.split(",", ";", "#")
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        return recipe.copy(
+            title = cleanTitle,
+            timeMin = timeText.toIntOrNull()?.coerceIn(1, 480) ?: recipe.timeMin,
+            baseServings = servingsText.toIntOrNull()?.coerceIn(1, 20) ?: recipe.baseServings,
+            category = category,
+            source = source,
+            tags = parsedTags,
+            ingredients = previewParsedIngs,
+            steps = previewParsedSteps
+        )
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -725,11 +767,31 @@ fun QuickEditSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("Modifica rapida", style = MaterialTheme.typography.titleLarge)
-                TextButton(onClick = onDuplicate) {
+                TextButton(
+                    onClick = {
+                        val hasValidIngs = parsedIngLinesResult == null || parsedIngLinesResult.ingredients.isNotEmpty()
+                        when {
+                            title.trim().isEmpty() -> duplicateError = "Inserisci un titolo prima di duplicare."
+                            !hasValidIngs -> duplicateError = "Inserisci almeno un ingrediente valido prima di duplicare."
+                            previewStepLines.isEmpty() -> duplicateError = "Inserisci almeno un passaggio prima di duplicare."
+                            else -> {
+                                duplicateError = null
+                                onDuplicate(buildEditedRecipe())
+                            }
+                        }
+                    }
+                ) {
                     Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Duplica")
                 }
+            }
+            if (duplicateError != null) {
+                Text(
+                    duplicateError!!,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error
+                )
             }
 
             OutlinedTextField(
@@ -813,34 +875,12 @@ fun QuickEditSheet(
                 shape = RoundedCornerShape(12.dp)
             )
 
-            val parsedIngLinesResult = remember(ingText, initialIngText, recipe.ingredients) {
-                if (ingText.trim() == initialIngText.trim()) {
-                    null
-                } else {
-                    parseIngredientLines(ingText)
-                }
-            }
-            val previewParsedIngs = remember(parsedIngLinesResult, recipe.ingredients) {
-                if (parsedIngLinesResult == null) {
-                    recipe.ingredients
-                } else {
-                    parsedIngLinesResult.ingredients.ifEmpty { recipe.ingredients }
-                }
-            }
-            val skippedIngSubheaders = parsedIngLinesResult?.skippedSubheaders.orEmpty()
             if (skippedIngSubheaders.isNotEmpty()) {
                 Text(
                     "Sezioni escluse dagli ingredienti (${skippedIngSubheaders.size}): ${skippedIngSubheaders.take(2).joinToString(", ")}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-            }
-            val previewStepLines = remember(stepsText) {
-                stepsText.lines().map { it.trim() }.filter { it.isNotEmpty() }
-            }
-            val previewParsedSteps = remember(previewStepLines, previewParsedIngs, recipe.steps) {
-                if (previewStepLines.isEmpty()) recipe.steps
-                else rebuildStepsPreservingNotes(recipe.steps, previewStepLines, previewParsedIngs)
             }
             val originalLinkedCount = remember(recipe.steps) {
                 recipe.steps.sumOf { it.ingIndices.size }
@@ -871,27 +911,7 @@ fun QuickEditSheet(
                     Text("Elimina")
                 }
                 Button(
-                    onClick = {
-                        val cleanTitle = title.trim().ifEmpty { recipe.title }
-                        val parsedTags = tagsText.split(",", ";", "#")
-                            .map { it.trim().lowercase() }
-                            .filter { it.isNotEmpty() }
-                            .distinct()
-                        val parsedIngs = previewParsedIngs
-                        val parsedSteps = previewParsedSteps
-                        onSave(
-                            recipe.copy(
-                                title = cleanTitle,
-                                timeMin = timeText.toIntOrNull()?.coerceIn(1, 480) ?: recipe.timeMin,
-                                baseServings = servingsText.toIntOrNull()?.coerceIn(1, 20) ?: recipe.baseServings,
-                                category = category,
-                                source = source,
-                                tags = parsedTags,
-                                ingredients = parsedIngs,
-                                steps = parsedSteps
-                            )
-                        )
-                    },
+                    onClick = { onSave(buildEditedRecipe()) },
                     modifier = Modifier.weight(1.3f).height(50.dp),
                     shape = RoundedCornerShape(14.dp)
                 ) {

@@ -160,7 +160,8 @@ fun FogliaApp(
         seconds: Int,
         label: String,
         recipeId: String? = null,
-        stepIndex: Int? = null
+        stepIndex: Int? = null,
+        stepTimerIndex: Int? = null
     ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -171,7 +172,7 @@ fun FogliaApp(
                 notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
         }
-        viewModel.startTimer(seconds, label, recipeId, stepIndex)
+        viewModel.startTimer(seconds, label, recipeId, stepIndex, stepTimerIndex)
     }
 
     fun launchPlainTextShare(text: String, chooserTitle: String) {
@@ -564,8 +565,8 @@ fun FogliaApp(
                             onEditStepNote = { idx -> setNoteTarget(NoteTarget.StepNote(idx)) },
                             onAdjustServings = { delta -> viewModel.adjustServings(activeRecipe, delta) },
                             onToggleIngredient = { idx -> viewModel.toggleIngredientChecked(activeRecipe.id, idx) },
-                            onStartTimer = { sec, label, stepIdx ->
-                                ensureNotificationPermissionAndStartTimer(sec, label, activeRecipe.id, stepIdx)
+                            onStartTimer = { sec, label, stepIdx, timerSubIdx ->
+                                ensureNotificationPermissionAndStartTimer(sec, label, activeRecipe.id, stepIdx, timerSubIdx)
                             },
                             onStartCookAtStep = { stepIdx ->
                                 cookInitialStep = stepIdx
@@ -590,8 +591,8 @@ fun FogliaApp(
                                 currentScreen = AppScreen.DETAIL
                             },
                             onToggleIngredient = { idx -> viewModel.toggleIngredientChecked(activeRecipe.id, idx) },
-                            onStartTimer = { sec, label, stepIdx ->
-                                ensureNotificationPermissionAndStartTimer(sec, label, activeRecipe.id, stepIdx)
+                            onStartTimer = { sec, label, stepIdx, timerSubIdx ->
+                                ensureNotificationPermissionAndStartTimer(sec, label, activeRecipe.id, stepIdx, timerSubIdx)
                             },
                             onToggleTimer = viewModel::toggleTimer,
                             onAddMinuteTimer = viewModel::addMinuteToTimer,
@@ -672,10 +673,9 @@ fun FogliaApp(
                 viewModel.updateRecipe(updated)
                 showEditSheet = false
             },
-            onDuplicate = {
-                viewModel.duplicateRecipe(activeRecipe.id)?.let { copy ->
-                    currentRecipeId = copy.id
-                }
+            onDuplicate = { draft ->
+                val copy = viewModel.duplicateRecipeDraft(draft)
+                currentRecipeId = copy.id
                 showEditSheet = false
             },
             onDelete = {
