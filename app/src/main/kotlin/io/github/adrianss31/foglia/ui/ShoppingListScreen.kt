@@ -347,7 +347,7 @@ fun ShoppingListScreen(
                         }
                     }
                     ShoppingGroupMode.RECIPE -> {
-                        val grouped = unchecked.groupBy { it.recipeTitle ?: "Voci manuali" }
+                        val grouped = unchecked.groupBy { it.displayRecipeLabel ?: "Voci manuali" }
                         grouped.forEach { (groupName, groupItems) ->
                             item(key = "header_recipe_$groupName") {
                                 Text(
@@ -494,9 +494,10 @@ private fun ShoppingItemRow(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (!item.recipeTitle.isNullOrBlank()) {
+                val recipeLabel = item.displayRecipeLabel
+                if (!recipeLabel.isNullOrBlank()) {
                     Text(
-                        item.recipeTitle,
+                        recipeLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,

@@ -246,10 +246,15 @@ fun FogliaApp(
 
     val activeRecipe = recipes.firstOrNull { it.id == currentRecipeId }
 
+    fun returnToLibrary() {
+        if (activeTab != "favorites") activeTab = "library"
+        currentScreen = AppScreen.LIBRARY
+    }
+
     // If the active recipe was deleted or library became empty while on Detail/Cook, return safely to Library
     LaunchedEffect(recipes, currentRecipeId, currentScreen, recipesLoaded) {
         if (recipesLoaded && (currentScreen == AppScreen.DETAIL || currentScreen == AppScreen.COOK) && activeRecipe == null) {
-            currentScreen = AppScreen.LIBRARY
+            returnToLibrary()
             showEditSheet = false
             showCookIngsSheet = false
             showShareSheet = false
@@ -306,14 +311,14 @@ fun FogliaApp(
     }
 
     BackHandler(enabled = currentScreen != AppScreen.LIBRARY) {
-        currentScreen = when (currentScreen) {
-            AppScreen.COOK -> AppScreen.DETAIL
-            AppScreen.DETAIL -> AppScreen.LIBRARY
+        when (currentScreen) {
+            AppScreen.COOK -> currentScreen = AppScreen.DETAIL
+            AppScreen.DETAIL -> returnToLibrary()
             AppScreen.TIMERS, AppScreen.SHOPPING -> {
                 activeTab = "library"
-                AppScreen.LIBRARY
+                currentScreen = AppScreen.LIBRARY
             }
-            AppScreen.LIBRARY -> AppScreen.LIBRARY
+            AppScreen.LIBRARY -> Unit
         }
     }
 
@@ -335,7 +340,7 @@ fun FogliaApp(
                     tonalElevation = 0.dp
                 ) {
                     NavigationBarItem(
-                        selected = currentScreen == AppScreen.LIBRARY && activeTab == "library",
+                        selected = currentScreen == AppScreen.LIBRARY && activeTab != "favorites",
                         onClick = {
                             activeTab = "library"
                             currentScreen = AppScreen.LIBRARY
@@ -400,7 +405,7 @@ fun FogliaApp(
                     modifier = Modifier.padding(top = 8.dp)
                 ) {
                     NavigationRailItem(
-                        selected = currentScreen == AppScreen.LIBRARY && activeTab == "library",
+                        selected = currentScreen == AppScreen.LIBRARY && activeTab != "favorites",
                         onClick = {
                             activeTab = "library"
                             currentScreen = AppScreen.LIBRARY
@@ -539,7 +544,7 @@ fun FogliaApp(
                             isDark = isDark,
                             currentServings = servingsMap[activeRecipe.id] ?: activeRecipe.baseServings,
                             checkedIndices = checkedMap[activeRecipe.id] ?: emptySet(),
-                            onBack = { currentScreen = AppScreen.LIBRARY },
+                            onBack = { returnToLibrary() },
                             onToggleFavorite = { viewModel.toggleFavorite(activeRecipe.id) },
                             onOpenEdit = { showEditSheet = true },
                             onDuplicate = {
@@ -622,6 +627,7 @@ fun FogliaApp(
                 viewModel.addRecipe(newRecipe)
                 currentRecipeId = newRecipe.id
                 cookInitialStep = 0
+                if (goCook) cookStepJumpNonce++
                 showImportSheet = false
                 currentScreen = if (goCook) AppScreen.COOK else AppScreen.DETAIL
             },
@@ -635,6 +641,7 @@ fun FogliaApp(
                 viewModel.updateRecipe(replaced)
                 currentRecipeId = replaced.id
                 cookInitialStep = 0
+                if (goCook) cookStepJumpNonce++
                 showImportSheet = false
                 currentScreen = if (goCook) AppScreen.COOK else AppScreen.DETAIL
             },

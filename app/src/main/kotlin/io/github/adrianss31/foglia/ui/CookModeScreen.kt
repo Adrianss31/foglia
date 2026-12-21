@@ -159,10 +159,16 @@ fun CookModeScreen(
         recipe.steps.size.coerceAtLeast(1)
     }
 
-    // Jump to requested step when deep-linked from a notification while already in Cook Mode
+    // Jump to requested step when switching to a different recipe or deep-linking while already in Cook Mode
+    var lastCookedRecipeId by remember { mutableStateOf(recipe.id) }
     LaunchedEffect(recipe.id, initialStep, stepJumpNonce) {
         val target = initialStep.coerceIn(0, (recipe.steps.size - 1).coerceAtLeast(0))
-        if (stepJumpNonce > 0 && pagerState.currentPage != target) {
+        if (recipe.id != lastCookedRecipeId) {
+            lastCookedRecipeId = recipe.id
+            if (pagerState.currentPage != target) {
+                pagerState.scrollToPage(target)
+            }
+        } else if (stepJumpNonce > 0 && pagerState.currentPage != target) {
             pagerState.animateScrollToPage(target)
         }
     }

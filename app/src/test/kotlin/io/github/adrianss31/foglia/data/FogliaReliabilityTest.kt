@@ -1592,4 +1592,99 @@ class FogliaReliabilityTest {
         )
         assertEquals("t3", TimerManager.findDuplicateActiveStepTimer(listOf(legacy), "r1", 2, 300, stepTimerIndex = 0)?.id)
     }
+
+    // --- Issue #99: Unified MAX_SERVINGS & directional computeAdjustedServings ---
+
+    @Test
+    fun computeAdjustedServings_respectsMaxAndNeverMovesOppositeToDelta() {
+        assertEquals(20, MAX_SERVINGS)
+        assertEquals(19, computeAdjustedServings(18, +1))
+        assertEquals(17, computeAdjustedServings(18, -1))
+        assertEquals(20, computeAdjustedServings(20, +1))
+        assertEquals(1, computeAdjustedServings(1, -1))
+
+        // Legacy recipe above MAX_SERVINGS: + stays put, - steps down by 1 (never drops suddenly)
+        assertEquals(24, computeAdjustedServings(24, +1))
+        assertEquals(23, computeAdjustedServings(24, -1))
+
+        // Parser also accepts up to MAX_SERVINGS (e.g. 18)
+        val raw18 = """
+            # Torta per Feste
+            Porzioni: 18 | Tempo: 45 min | Categoria: Dolci
+
+            ## Ingredienti
+            - 500 g Farina
+
+            ## Preparazione
+            1. Mescola e inforna.
+        """.trimIndent()
+        assertEquals(18, parseLLMRecipe(raw18)!!.baseServings)
+    }
+
+    // --- Issue #102: Merged shopping items retain all contributing recipe titles ---
+
+    @Test
+    fun mergeShoppingItems_combinesContributingRecipeTitlesAndUpgradesManualItem() {
+        val fromA = listOf(ShoppingItem(id = "1", name = "Farina", amount = 500.0, unit = "g", recipeTitle = "Pizza"))
+        val fromB = listOf(ShoppingItem(id = "2", name = "Farina", amount = 300.0, unit = "g", recipeTitle = "Focaccia"))
+        val merged = mergeShoppingItems(fromA, fromB)
+        assertEquals(1, merged.size)
+        assertEquals(800.0, merged[0].amount!!, 0.01)
+        assertEquals(listOf("Pizza", "Focaccia"), merged[0].allRecipeTitles)
+        assertEquals("Pizza + Focaccia", merged[0].displayRecipeLabel)
+
+        // q.b. merged onto quantified item still records the second recipe title
+        val withQb = mergeShoppingItems(
+            listOf(ShoppingItem(id = "1", name = "Sale", amount = 10.0, unit = "g", recipeTitle = "Impasto")),
+            listOf(ShoppingItem(id = "2", name = "Sale", amount = null, unit = "q.b.", recipeTitle = "Sugo"))
+        )
+        assertEquals("Impasto + Sugo", withQb[0].displayRecipeLabel)
+
+        // Manual item (recipeTitle = null) merged with recipe item gets the recipe title
+        val manualThenRecipe = mergeShoppingItems(
+            listOf(ShoppingItem(id = "m1", name = "Latte", amount = 250.0, unit = "ml", recipeTitle = null)),
+            listOf(ShoppingItem(id = "r1", name = "Latte", amount = 250.0, unit = "ml", recipeTitle = "Crema"))
+        )
+        assertEquals("Crema", manualThenRecipe[0].displayRecipeLabel)
+
+        // Legacy JSON without recipeTitles field still deserializes cleanly
+        val legacyJson = """[{"id":"old","name":"Burro","amount":100.0,"unit":"g","checked":false,"recipeTitle":"Risotto"}]"""
+        val decoded = json.decodeFromString<List<ShoppingItem>>(legacyJson)
+        assertEquals("Risotto", decoded[0].displayRecipeLabel)
+    }
+
+    // --- Issue #104: Duplicate steps in preserveStepNotesForReplacement ---
+
+    @Test
+    fun preserveStepNotesForReplacement_preservesNoteOnDuplicateSteps() {
+        val oldSteps = listOf(
+            RecipeStep(text = "Lascia riposare 10 minuti.", note = ""),
+            RecipeStep(text = "Lascia riposare 10 minuti.", note = "Copri con pellicola")
+        )
+
+        // Case 1: Same two identical steps -> note stays on the second
+        val sameTwo = listOf(
+            RecipeStep(text = "Lascia riposare 10 minuti.", note = ""),
+            RecipeStep(text = "Lascia riposare 10 minuti.", note = "")
+        )
+        val preservedSame = preserveStepNotesForReplacement(oldSteps, sameTwo)
+        assertEquals("", preservedSame[0].note)
+        assertEquals("Copri con pellicola", preservedSame[1].note)
+
+        // Case 2: Only one identical step survives in import -> note is NOT blocked by empty-note sibling
+        val collapsed = listOf(
+            RecipeStep(text = "Lascia riposare 10 minuti.", note = "")
+        )
+        val preservedCollapsed = preserveStepNotesForReplacement(oldSteps, collapsed)
+        assertEquals("Copri con pellicola", preservedCollapsed[0].note)
+
+        // Case 3: First duplicate replaced, second kept -> note stays on kept step
+        val replacedFirst = listOf(
+            RecipeStep(text = "Impasta velocemente.", note = ""),
+            RecipeStep(text = "Lascia riposare 10 minuti.", note = "")
+        )
+        val preservedSecond = preserveStepNotesForReplacement(oldSteps, replacedFirst)
+        assertEquals("", preservedSecond[0].note)
+        assertEquals("Copri con pellicola", preservedSecond[1].note)
+    }
 }

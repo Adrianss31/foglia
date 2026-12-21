@@ -162,8 +162,29 @@ data class ShoppingItem(
     val maxAmount: Double? = null,
     val unit: String = "",
     val checked: Boolean = false,
-    val recipeTitle: String? = null
-)
+    val recipeTitle: String? = null,
+    val recipeTitles: List<String> = emptyList()
+) {
+    val allRecipeTitles: List<String>
+        get() = (recipeTitles + listOfNotNull(recipeTitle))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+
+    val displayRecipeLabel: String?
+        get() = allRecipeTitles.takeIf { it.isNotEmpty() }?.joinToString(" + ")
+}
+
+const val MAX_SERVINGS = 20
+
+fun computeAdjustedServings(current: Int, delta: Int, maxServings: Int = MAX_SERVINGS): Int {
+    if (delta == 0) return current.coerceAtLeast(1)
+    val next = current + delta
+    return when {
+        delta > 0 -> if (current >= maxServings) current else next.coerceAtMost(maxServings)
+        else -> next.coerceAtLeast(1)
+    }
+}
 
 @Serializable
 enum class ShoppingAisle(val label: String) {
@@ -394,16 +415,42 @@ fun preserveStepNotesForReplacement(
     val matchedNotes = arrayOfNulls<String>(newSteps.size)
 
     // Pass 1: exact normalized text match
+    // Group identical normalized texts so duplicate steps with equal count pair 1-to-1 in order,
+    // and when counts differ we prefer old steps that carry a non-blank note.
+    val newIndicesByText = linkedMapOf<String, MutableList<Int>>()
+    val oldIndicesByText = linkedMapOf<String, MutableList<Int>>()
     for (newIdx in newNormalized.indices) {
         if (newSteps[newIdx].note.isNotBlank()) {
             matchedNotes[newIdx] = newSteps[newIdx].note
             continue
         }
-        val target = newNormalized[newIdx]
-        val oldIdx = oldNormalized.indices.firstOrNull { it !in usedOldIndices && oldNormalized[it] == target }
-        if (oldIdx != null) {
-            usedOldIndices += oldIdx
-            matchedNotes[newIdx] = oldSteps[oldIdx].note
+        newIndicesByText.getOrPut(newNormalized[newIdx]) { mutableListOf() }.add(newIdx)
+    }
+    for (oldIdx in oldNormalized.indices) {
+        oldIndicesByText.getOrPut(oldNormalized[oldIdx]) { mutableListOf() }.add(oldIdx)
+    }
+    for ((textKey, newIdxs) in newIndicesByText) {
+        val oldIdxs = oldIndicesByText[textKey] ?: continue
+        if (oldIdxs.size == newIdxs.size) {
+            // Same number of identical steps: pair by relative position
+            for (k in newIdxs.indices) {
+                val oIdx = oldIdxs[k]
+                val nIdx = newIdxs[k]
+                usedOldIndices += oIdx
+                val note = oldSteps[oIdx].note
+                if (note.isNotBlank()) matchedNotes[nIdx] = note
+            }
+        } else {
+            // Different counts (e.g. duplicate removed/reworded): prioritize old steps carrying a note
+            val prioritizedOld = oldIdxs.sortedByDescending { if (oldSteps[it].note.isNotBlank()) 1 else 0 }
+            val pairs = minOf(newIdxs.size, prioritizedOld.size)
+            for (k in 0 until pairs) {
+                val oIdx = prioritizedOld[k]
+                val nIdx = newIdxs[k]
+                usedOldIndices += oIdx
+                val note = oldSteps[oIdx].note
+                if (note.isNotBlank()) matchedNotes[nIdx] = note
+            }
         }
     }
 
@@ -1266,9 +1313,9 @@ fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
     val headerLower = headerBlock.lowercase()
 
     val servings = Regex("""(?:porzioni|persone)\s*:?\s*(\d+)""")
-        .find(headerLower)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, 16)
+        .find(headerLower)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, MAX_SERVINGS)
         ?: Regex("""\bper\s+(\d+)\s*(?:persone|porzioni|commensali|ospiti)\b""")
-            .find(headerLower)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, 16)
+            .find(headerLower)?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, MAX_SERVINGS)
         ?: 2
 
     val timeMin = parseHeaderTotalTimeMin(headerBlock, headerLines)
@@ -1537,8 +1584,15 @@ fun mergeShoppingItems(existing: List<ShoppingItem>, incoming: List<ShoppingItem
         if (idx >= 0) {
             val prev = result[idx]
             val prevCanon = canonicalShoppingUnit(prev.unit)
-            // Case A: incoming is q.b. and existing already has a quantity -> keep existing quantity & checked state
+            val mergedTitles = (prev.allRecipeTitles + item.allRecipeTitles).distinct()
+            // Case A: incoming is q.b. and existing already has a quantity -> keep existing quantity & checked state, but merge contributing recipe titles
             if (incomingCanon == "q.b." && prevCanon != "q.b.") {
+                if (mergedTitles != prev.allRecipeTitles) {
+                    result[idx] = prev.copy(
+                        recipeTitle = mergedTitles.firstOrNull(),
+                        recipeTitles = mergedTitles
+                    )
+                }
                 continue
             }
             // Case B: existing is q.b. and incoming has a real quantity -> upgrade to quantified item
@@ -1571,7 +1625,9 @@ fun mergeShoppingItems(existing: List<ShoppingItem>, incoming: List<ShoppingItem
                 amount = finalAmount,
                 maxAmount = finalMax,
                 unit = finalUnit,
-                checked = nextChecked
+                checked = nextChecked,
+                recipeTitle = mergedTitles.firstOrNull(),
+                recipeTitles = mergedTitles
             )
         } else {
             val family = unitMergeFamily(incomingCanon)
@@ -1583,11 +1639,14 @@ fun mergeShoppingItems(existing: List<ShoppingItem>, incoming: List<ShoppingItem
                 family,
                 incomingCanon
             )
+            val normalizedTitles = item.allRecipeTitles
             result.add(
                 item.copy(
                     amount = finalAmount,
                     maxAmount = finalMax,
-                    unit = finalUnit
+                    unit = finalUnit,
+                    recipeTitle = normalizedTitles.firstOrNull(),
+                    recipeTitles = normalizedTitles
                 )
             )
         }

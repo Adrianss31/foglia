@@ -13,6 +13,7 @@ import io.github.adrianss31.foglia.data.LibrarySortOrder
 import io.github.adrianss31.foglia.data.Recipe
 import io.github.adrianss31.foglia.data.ShoppingAisle
 import io.github.adrianss31.foglia.data.ShoppingItem
+import io.github.adrianss31.foglia.data.computeAdjustedServings
 import io.github.adrianss31.foglia.data.createRecipeCopy
 import io.github.adrianss31.foglia.data.findReopenedCheckedShoppingItems
 import io.github.adrianss31.foglia.data.formatDurationShort
@@ -121,25 +122,25 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     private val prefsSaveMutex = Mutex()
     private val recipesWriteGen = AtomicLong(0L)
     private val shoppingWriteGen = AtomicLong(0L)
+    private val prefsWriteGen = AtomicLong(0L)
 
     @Volatile
     var isCookModeActive: Boolean = false
 
     init {
         TimerManager.ensureInitialized(appCtx)
-        viewModelScope.launch {
-            val prefs = repo.loadPrefs()
-            _darkThemeOverride.value = prefs.darkThemeOverride
-            _servingsMap.value = prefs.servingsMap
-            _checkedIngs.value = prefs.checkedIngs
-            _libraryGridMode.value = prefs.libraryGridMode
-            _librarySortOrder.value = prefs.librarySortOrder
-            _repeatExpiredTimerAlert.value = prefs.repeatExpiredTimerAlert
-            _shoppingAisleOverrides.value = prefs.shoppingAisleOverrides
-        }
-        viewModelScope.launch {
-            _shoppingItems.value = repo.loadShoppingList()
-        }
+        // Load lightweight prefs & shopping list synchronously before UI is interactive so user
+        // actions right after cold start can never overwrite persisted state with empty defaults.
+        val initialPrefs = repo.loadPrefsSync()
+        _darkThemeOverride.value = initialPrefs.darkThemeOverride
+        _servingsMap.value = initialPrefs.servingsMap
+        _checkedIngs.value = initialPrefs.checkedIngs
+        _libraryGridMode.value = initialPrefs.libraryGridMode
+        _librarySortOrder.value = initialPrefs.librarySortOrder
+        _repeatExpiredTimerAlert.value = initialPrefs.repeatExpiredTimerAlert
+        _shoppingAisleOverrides.value = initialPrefs.shoppingAisleOverrides
+        _shoppingItems.value = repo.loadShoppingListSync()
+
         viewModelScope.launch {
             val result = repo.loadRecipes()
             _recipes.value = result.recipes
@@ -167,6 +168,7 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun persistPrefs() {
+        val gen = prefsWriteGen.incrementAndGet()
         val snapshot = FogliaUserPrefs(
             darkThemeOverride = _darkThemeOverride.value,
             servingsMap = _servingsMap.value,
@@ -178,6 +180,7 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         )
         viewModelScope.launch {
             prefsSaveMutex.withLock {
+                if (gen < prefsWriteGen.get()) return@withLock
                 repo.savePrefs(snapshot).onFailure {
                     showSnackbar("Errore nel salvataggio delle preferenze")
                 }
@@ -490,7 +493,7 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun adjustServings(recipe: Recipe, delta: Int) {
         val current = _servingsMap.value[recipe.id] ?: recipe.baseServings
-        val next = (current + delta).coerceIn(1, 16)
+        val next = computeAdjustedServings(current, delta)
         _servingsMap.update { it + (recipe.id to next) }
         persistPrefs()
     }

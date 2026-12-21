@@ -83,6 +83,7 @@ import androidx.compose.ui.unit.sp
 import io.github.adrianss31.foglia.data.ALL_CATEGORIES
 import io.github.adrianss31.foglia.data.AiRefinePreset
 import io.github.adrianss31.foglia.data.LLM_PRESET_RISOTTO
+import io.github.adrianss31.foglia.data.MAX_SERVINGS
 import io.github.adrianss31.foglia.data.RECIPE_SOURCES
 import io.github.adrianss31.foglia.data.Recipe
 import io.github.adrianss31.foglia.data.buildAiRefinePrompt
@@ -167,7 +168,7 @@ fun ImportAiSheet(
             category = manualCategory,
             source = "Personale",
             timeMin = manualTime.toIntOrNull()?.coerceIn(1, 480) ?: 20,
-            baseServings = manualServings.toIntOrNull()?.coerceIn(1, 20) ?: 2,
+            baseServings = manualServings.toIntOrNull()?.coerceIn(1, MAX_SERVINGS) ?: 2,
             ingredients = parsedIngs,
             steps = parsedSteps,
             tags = tags,
@@ -738,7 +739,7 @@ fun QuickEditSheet(
         return recipe.copy(
             title = cleanTitle,
             timeMin = timeText.toIntOrNull()?.coerceIn(1, 480) ?: recipe.timeMin,
-            baseServings = servingsText.toIntOrNull()?.coerceIn(1, 20) ?: recipe.baseServings,
+            baseServings = servingsText.toIntOrNull()?.coerceIn(1, MAX_SERVINGS) ?: recipe.baseServings,
             category = category,
             source = source,
             tags = parsedTags,

@@ -275,16 +275,20 @@ class FogliaRepository(private val context: Context) {
         }.onFailure { logError("Failed to save prefs", it) }
     }
 
-    suspend fun loadShoppingList(): List<ShoppingItem> = withContext(Dispatchers.IO) {
+    fun loadShoppingListSync(): List<ShoppingItem> {
         if (!shoppingFile.exists() && !AtomicJsonStorage.backupFileFor(shoppingFile).exists()) {
-            return@withContext emptyList()
+            return emptyList()
         }
         val (decoded, _) = AtomicJsonStorage.readWithBackupFallback(
             target = shoppingFile,
             decode = { json.decodeFromString<List<ShoppingItem>>(it) },
             onError = ::logError
         )
-        decoded ?: emptyList()
+        return decoded ?: emptyList()
+    }
+
+    suspend fun loadShoppingList(): List<ShoppingItem> = withContext(Dispatchers.IO) {
+        loadShoppingListSync()
     }
 
     suspend fun saveShoppingList(items: List<ShoppingItem>): Result<Unit> = withContext(Dispatchers.IO) {
