@@ -1687,4 +1687,83 @@ class FogliaReliabilityTest {
         assertEquals("", preservedSecond[0].note)
         assertEquals("Copri con pellicola", preservedSecond[1].note)
     }
+
+    // --- Issue #105: updateShoppingItemInList + reopened checked item detection ---
+
+    @Test
+    fun updateShoppingItemInList_reopensCheckedTargetDetectedByFindReopened() {
+        val initial = listOf(
+            ShoppingItem(id = "s1", name = "Latte", amount = 500.0, unit = "ml", checked = true),
+            ShoppingItem(id = "s2", name = "Pane", amount = 200.0, unit = "g", checked = false)
+        )
+        val updated = updateShoppingItemInList(initial, emptyMap(), "s2", "500 ml Latte")!!
+        assertTrue(updated.mergedWithExisting)
+        assertEquals(1, updated.items.size)
+        assertFalse(updated.items[0].checked)
+        assertEquals(listOf("Latte"), findReopenedCheckedShoppingItems(initial, updated.items))
+    }
+
+    // --- Issue #107: suggestRecipesForTonight shuffleSeed rotates suggestions ---
+
+    @Test
+    fun suggestRecipesForTonight_shuffleSeedProducesDifferentSuggestionsWhileRespectingFilters() {
+        val recipes = (1..6).map { i ->
+            Recipe(
+                id = "r$i",
+                title = "Ricetta $i",
+                timeMin = 10 + i * 3,
+                favorite = i <= 2,
+                lastCookedAt = if (i % 2 == 0) 1_000_000L else null
+            )
+        }
+        val base = suggestRecipesForTonight(recipes, maxTimeMin = 30, limit = 3, shuffleSeed = 0).map { it.recipe.id }.toSet()
+        val shuffled1 = suggestRecipesForTonight(recipes, maxTimeMin = 30, limit = 3, shuffleSeed = 1).map { it.recipe.id }.toSet()
+        assertEquals(3, base.size)
+        assertEquals(3, shuffled1.size)
+        assertFalse(base == shuffled1)
+        // Hard filter maxTimeMin = 20 still respected after shuffle
+        val fastOnly = suggestRecipesForTonight(recipes, maxTimeMin = 20, limit = 3, shuffleSeed = 2)
+        assertTrue(fastOnly.all { it.recipe.timeMin <= 20 })
+    }
+
+    // --- Issue #108: restoreRecipeCookedStats restores lastCookedAt and cookedCount ---
+
+    @Test
+    fun restoreRecipeCookedStats_restoresPreviousDateAndCount() {
+        val recipes = listOf(
+            Recipe(id = "r1", title = "Pasta", lastCookedAt = 9_999_999L, cookedCount = 3),
+            Recipe(id = "r2", title = "Zuppa", lastCookedAt = 5_000_000L, cookedCount = 1)
+        )
+        val restored = restoreRecipeCookedStats(recipes, "r1", previousLastCookedAt = 1_234_567L, previousCookedCount = 2)
+        assertEquals(1_234_567L, restored[0].lastCookedAt)
+        assertEquals(2, restored[0].cookedCount)
+        assertEquals(5_000_000L, restored[1].lastCookedAt)
+        assertEquals(1, restored[1].cookedCount)
+    }
+
+    // --- Issue #110: Header time formats ("1:30", "1h30", "mezz'ora", "1 ora e mezza", "90 secondi") ---
+
+    @Test
+    fun parseLLMRecipe_parsesExtendedHeaderTimeFormats() {
+        fun sampleWithHeader(headerLine: String) = """
+            # Ricetta Rapida
+            $headerLine
+
+            ## Ingredienti
+            - 200 g Pasta
+
+            ## Preparazione
+            1. Prepara e servi.
+        """.trimIndent()
+
+        assertEquals(90, parseLLMRecipe(sampleWithHeader("Tempo: 1:30 | Porzioni: 2"))!!.timeMin)
+        assertEquals(90, parseLLMRecipe(sampleWithHeader("Tempo: 1h30 | Porzioni: 2"))!!.timeMin)
+        assertEquals(90, parseLLMRecipe(sampleWithHeader("Tempo: 1h 30 | Porzioni: 2"))!!.timeMin)
+        assertEquals(30, parseLLMRecipe(sampleWithHeader("Tempo: mezz'ora | Porzioni: 2"))!!.timeMin)
+        assertEquals(90, parseLLMRecipe(sampleWithHeader("Tempo: 1 ora e mezza | Porzioni: 2"))!!.timeMin)
+        assertEquals(90, parseLLMRecipe(sampleWithHeader("Tempo: un'ora e mezza | Porzioni: 2"))!!.timeMin)
+        assertEquals(2, parseLLMRecipe(sampleWithHeader("Tempo: 90 secondi | Porzioni: 2"))!!.timeMin)
+        assertEquals(45, parseLLMRecipe(sampleWithHeader("Preparazione: 15 min | Cottura: 30 min"))!!.timeMin)
+        assertEquals(60, parseLLMRecipe(sampleWithHeader("Tempo totale: 1 ora (15 min + 45 min)"))!!.timeMin)
+    }
 }

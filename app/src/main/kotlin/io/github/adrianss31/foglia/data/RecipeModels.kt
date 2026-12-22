@@ -232,8 +232,20 @@ data class FogliaUserPrefs(
     val libraryGridMode: Boolean = false,
     val librarySortOrder: LibrarySortOrder = LibrarySortOrder.RECENT,
     val repeatExpiredTimerAlert: Boolean = true,
-    val shoppingAisleOverrides: Map<String, ShoppingAisle> = emptyMap()
+    val shoppingAisleOverrides: Map<String, ShoppingAisle> = emptyMap(),
+    val cookStepMap: Map<String, Int> = emptyMap()
 )
+
+fun restoreRecipeCookedStats(
+    recipes: List<Recipe>,
+    recipeId: String,
+    previousLastCookedAt: Long?,
+    previousCookedCount: Int
+): List<Recipe> = recipes.map { r ->
+    if (r.id == recipeId) {
+        r.copy(lastCookedAt = previousLastCookedAt, cookedCount = previousCookedCount)
+    } else r
+}
 
 data class ParsedRecipeResult(
     val recipe: Recipe,
@@ -1119,7 +1131,7 @@ fun parseStepLine(rawLine: String, ingredients: List<Ingredient>, existingNote: 
 }
 
 private val TIME_EXPR_REGEX = Regex(
-    """(?:(\d+)\s*(?:ore|ora|h\b)(?:\s*(?:e\s*)?(\d+)\s*(?:minuti|minuto|min|m\b))?|(\d+)\s*(?:minuti|minuto|min\b))""",
+    """(?:(mezz['’]?\s*ora|mezza\s+ora)\b|(un['’]?\s*ora|\d+\s*(?:ore|ora|h))\s+e\s+mezz[ao]\b|\b(\d{1,2}):([0-5]\d)\b|(\d+)\s*(?:ore|ora|h)(?:\s*(?:e\s*)?(\d{1,2})\s*(?:minuti|minuto|min|m)\b|\s*(\d{2})\b)?|(\d+)\s*(?:minuti|minuto|min)\b|(\d+)\s*(?:secondi|secondo|sec)\b)""",
     RegexOption.IGNORE_CASE
 )
 
@@ -1127,21 +1139,43 @@ private fun parseAllTimesInText(text: String): List<Int> {
     val low = text.lowercase()
     val results = mutableListOf<Int>()
     for (m in TIME_EXPR_REGEX.findAll(low)) {
-        val h = m.groupValues[1].toIntOrNull()
-        if (h != null) {
-            val min = m.groupValues[2].toIntOrNull() ?: 0
-            val total = h * 60 + min
-            if (total > 0) results += total
-        } else {
-            val min = m.groupValues[3].toIntOrNull()
-            if (min != null && min > 0) results += min
+        when {
+            m.groupValues[1].isNotEmpty() -> {
+                results += 30
+            }
+            m.groupValues[2].isNotEmpty() -> {
+                val hours = Regex("""\d+""").find(m.groupValues[2])?.value?.toIntOrNull() ?: 1
+                results += hours * 60 + 30
+            }
+            m.groupValues[3].isNotEmpty() -> {
+                val h = m.groupValues[3].toIntOrNull() ?: 0
+                val min = m.groupValues[4].toIntOrNull() ?: 0
+                val total = h * 60 + min
+                if (total > 0) results += total
+            }
+            m.groupValues[5].isNotEmpty() -> {
+                val h = m.groupValues[5].toIntOrNull() ?: 0
+                val min = m.groupValues[6].toIntOrNull() ?: m.groupValues[7].toIntOrNull() ?: 0
+                val total = h * 60 + min
+                if (total > 0) results += total
+            }
+            m.groupValues[8].isNotEmpty() -> {
+                val min = m.groupValues[8].toIntOrNull()
+                if (min != null && min > 0) results += min
+            }
+            m.groupValues[9].isNotEmpty() -> {
+                val sec = m.groupValues[9].toIntOrNull()
+                if (sec != null && sec > 0) {
+                    results += ((sec + 59) / 60).coerceAtLeast(1)
+                }
+            }
         }
     }
     return results
 }
 
 private fun parseTimeFromText(text: String): Int? {
-    return parseAllTimesInText(text).firstOrNull()?.coerceIn(5, 480)
+    return parseAllTimesInText(text).firstOrNull()?.coerceIn(1, 480)
 }
 
 private fun parseHeaderTotalTimeMin(headerBlock: String, headerLines: List<String>): Int {
@@ -1155,7 +1189,7 @@ private fun parseHeaderTotalTimeMin(headerBlock: String, headerLines: List<Strin
     // Priority 2: sum all distinct durations across header lines (e.g. "Preparazione: 15 min | Cottura: 30 min")
     val headerDurations = headerLines.flatMap { parseAllTimesInText(it) }
     if (headerDurations.isNotEmpty()) {
-        return headerDurations.sum().coerceIn(5, 480)
+        return headerDurations.sum().coerceIn(1, 480)
     }
 
     // Priority 3: explicit "Tempo: ..." anywhere in headerBlock
@@ -1163,7 +1197,7 @@ private fun parseHeaderTotalTimeMin(headerBlock: String, headerLines: List<Strin
         .find(headerBlock)?.groupValues?.get(1)
     if (explicitTempo != null) {
         val times = parseAllTimesInText(explicitTempo)
-        if (times.isNotEmpty()) return times.sum().coerceIn(5, 480)
+        if (times.isNotEmpty()) return times.sum().coerceIn(1, 480)
     }
     return 20
 }
@@ -1867,7 +1901,8 @@ fun suggestRecipesForTonight(
     maxTimeMin: Int? = null,
     pantryQuery: String = "",
     nowMs: Long = System.currentTimeMillis(),
-    limit: Int = 3
+    limit: Int = 3,
+    shuffleSeed: Int = 0
 ): List<RecipeSuggestion> {
     if (recipes.isEmpty()) return emptyList()
     val hasExplicitSeparator = pantryQuery.any { it == ',' || it == ';' || it == '\n' }
@@ -1949,10 +1984,23 @@ fun suggestRecipesForTonight(
         }
     }
 
-    return scored
+    val ranked = scored
         .sortedByDescending { it.first }
-        .take(limit)
         .map { it.second }
+
+    if (shuffleSeed <= 0 || ranked.size <= limit) {
+        return ranked.take(limit)
+    }
+
+    val pool = ranked.take(maxOf(limit * 3, 9))
+    val baseIds = pool.take(limit).map { it.recipe.id }.toSet()
+    val candidate = pool.shuffled(kotlin.random.Random(shuffleSeed * 31 + 7)).take(limit)
+    if (candidate.map { it.recipe.id }.toSet() != baseIds) {
+        return candidate
+    }
+    // Guarantee at least one different recipe when pool is small (e.g. 4–5 items)
+    val start = (shuffleSeed % (pool.size - 1)) + 1
+    return List(limit) { idx -> pool[(start + idx) % pool.size] }
 }
 
 val LLM_PRESET_RISOTTO = """

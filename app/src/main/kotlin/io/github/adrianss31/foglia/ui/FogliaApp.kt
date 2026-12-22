@@ -96,6 +96,7 @@ fun FogliaApp(
     val checkedMap by viewModel.checkedIngs.collectAsState()
     val shoppingItems by viewModel.shoppingItems.collectAsState()
     val shoppingAisleOverrides by viewModel.shoppingAisleOverrides.collectAsState()
+    val cookStepMap by viewModel.cookStepMap.collectAsState()
     val gridMode by viewModel.libraryGridMode.collectAsState()
     val sortOrder by viewModel.librarySortOrder.collectAsState()
     val repeatTimerAlert by viewModel.repeatExpiredTimerAlert.collectAsState()
@@ -544,6 +545,7 @@ fun FogliaApp(
                             isDark = isDark,
                             currentServings = servingsMap[activeRecipe.id] ?: activeRecipe.baseServings,
                             checkedIndices = checkedMap[activeRecipe.id] ?: emptySet(),
+                            savedCookStep = cookStepMap[activeRecipe.id] ?: 0,
                             onBack = { returnToLibrary() },
                             onToggleFavorite = { viewModel.toggleFavorite(activeRecipe.id) },
                             onOpenEdit = { showEditSheet = true },
@@ -590,7 +592,10 @@ fun FogliaApp(
                             checkedIndices = checkedMap[activeRecipe.id] ?: emptySet(),
                             timersFlow = viewModel.timers,
                             volumeStepEvents = viewModel.volumeStepEvents,
-                            onStepChanged = { cookInitialStep = it },
+                            onStepChanged = { stepIdx ->
+                                cookInitialStep = stepIdx
+                                viewModel.updateCookStep(activeRecipe.id, stepIdx)
+                            },
                             onClose = {
                                 CookSessionNotification.cancel(context)
                                 currentScreen = AppScreen.DETAIL

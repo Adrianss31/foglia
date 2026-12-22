@@ -24,6 +24,7 @@ import io.github.adrianss31.foglia.data.parseManualShoppingItem
 import io.github.adrianss31.foglia.data.reinsertRecipeSurgically
 import io.github.adrianss31.foglia.data.reinsertShoppingItemsSurgically
 import io.github.adrianss31.foglia.data.remapCheckedIngredientsAfterEdit
+import io.github.adrianss31.foglia.data.restoreRecipeCookedStats
 import io.github.adrianss31.foglia.data.undoBackupImportSurgically
 import io.github.adrianss31.foglia.data.updateShoppingItemInList
 import io.github.adrianss31.foglia.data.updatedServingsAfterRecipeEdit
@@ -90,6 +91,9 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     private val _shoppingAisleOverrides = MutableStateFlow<Map<String, ShoppingAisle>>(emptyMap())
     val shoppingAisleOverrides: StateFlow<Map<String, ShoppingAisle>> = _shoppingAisleOverrides.asStateFlow()
 
+    private val _cookStepMap = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val cookStepMap: StateFlow<Map<String, Int>> = _cookStepMap.asStateFlow()
+
     private val _shoppingItems = MutableStateFlow<List<ShoppingItem>>(emptyList())
     val shoppingItems: StateFlow<List<ShoppingItem>> = _shoppingItems.asStateFlow()
 
@@ -139,6 +143,7 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         _librarySortOrder.value = initialPrefs.librarySortOrder
         _repeatExpiredTimerAlert.value = initialPrefs.repeatExpiredTimerAlert
         _shoppingAisleOverrides.value = initialPrefs.shoppingAisleOverrides
+        _cookStepMap.value = initialPrefs.cookStepMap
         _shoppingItems.value = repo.loadShoppingListSync()
 
         viewModelScope.launch {
@@ -176,7 +181,8 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
             libraryGridMode = _libraryGridMode.value,
             librarySortOrder = _librarySortOrder.value,
             repeatExpiredTimerAlert = _repeatExpiredTimerAlert.value,
-            shoppingAisleOverrides = _shoppingAisleOverrides.value
+            shoppingAisleOverrides = _shoppingAisleOverrides.value,
+            cookStepMap = _cookStepMap.value
         )
         viewModelScope.launch {
             prefsSaveMutex.withLock {
@@ -399,26 +405,57 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun completeRecipeCooking(recipeId: String) {
-        markRecipeCooked(recipeId)
+        val prevRecipe = _recipes.value.firstOrNull { it.id == recipeId }
+        val prevLastCookedAt = prevRecipe?.lastCookedAt
+        val prevCookedCount = prevRecipe?.cookedCount ?: 0
         val prevServings = _servingsMap.value[recipeId]
         val prevChecked = _checkedIngs.value[recipeId]
-        val hadProgress = prevServings != null || !prevChecked.isNullOrEmpty()
+        val prevCookStep = _cookStepMap.value[recipeId]
+
+        markRecipeCooked(recipeId)
+
+        val hadProgress = prevServings != null || !prevChecked.isNullOrEmpty() || prevCookStep != null
         if (hadProgress) {
             _servingsMap.update { it - recipeId }
             _checkedIngs.update { it - recipeId }
+            _cookStepMap.update { it - recipeId }
             persistPrefs()
-            showSnackbar(
-                msg = "Ricetta completata — spunte e porzioni azzerate",
-                actionLabel = "Annulla",
-                onAction = {
+        }
+        val msg = if (prevServings != null || !prevChecked.isNullOrEmpty()) {
+            "Ricetta completata — spunte e porzioni azzerate"
+        } else {
+            "Ricetta completata — buon appetito!"
+        }
+        showSnackbar(
+            msg = msg,
+            actionLabel = "Annulla",
+            onAction = {
+                persistRecipes(
+                    restoreRecipeCookedStats(
+                        recipes = _recipes.value,
+                        recipeId = recipeId,
+                        previousLastCookedAt = prevLastCookedAt,
+                        previousCookedCount = prevCookedCount
+                    )
+                )
+                if (hadProgress) {
                     if (prevServings != null) _servingsMap.update { it + (recipeId to prevServings) }
                     if (prevChecked != null) _checkedIngs.update { it + (recipeId to prevChecked) }
+                    if (prevCookStep != null) _cookStepMap.update { it + (recipeId to prevCookStep) }
                     persistPrefs()
                 }
-            )
-        } else {
-            showSnackbar("Ricetta completata — buon appetito!")
+            }
+        )
+    }
+
+    fun updateCookStep(recipeId: String, stepIndex: Int) {
+        val current = _cookStepMap.value[recipeId]
+        val next = if (stepIndex > 0) stepIndex else null
+        if (current == next) return
+        _cookStepMap.update { map ->
+            if (next == null) map - recipeId else map + (recipeId to next)
         }
+        persistPrefs()
     }
 
     fun toggleFavorite(recipeId: String) {
@@ -510,6 +547,7 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     fun resetRecipeProgress(recipeId: String) {
         _servingsMap.update { it - recipeId }
         _checkedIngs.update { it - recipeId }
+        _cookStepMap.update { it - recipeId }
         persistPrefs()
         showSnackbar("Porzioni e spunte ripristinate")
     }
@@ -582,18 +620,29 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun updateShoppingItem(id: String, rawText: String) {
+        val previous = _shoppingItems.value
         val result = updateShoppingItemInList(
-            items = _shoppingItems.value,
+            items = previous,
             aisleOverrides = _shoppingAisleOverrides.value,
             itemId = id,
             rawText = rawText
         ) ?: return
+        val reopened = findReopenedCheckedShoppingItems(previous, result.items)
         if (result.aisleOverrides != _shoppingAisleOverrides.value) {
             _shoppingAisleOverrides.value = result.aisleOverrides
             persistPrefs()
         }
         persistShopping(result.items) {
-            showSnackbar(if (result.mergedWithExisting) "Voce aggiornata e unita" else "Voce aggiornata")
+            val msg = when {
+                result.mergedWithExisting && reopened.isNotEmpty() -> {
+                    val preview = reopened.take(2).joinToString(", ")
+                    val extra = if (reopened.size > 2) " (+${reopened.size - 2})" else ""
+                    "Voce aggiornata e unita · ricontrolla nel carrello: $preview$extra"
+                }
+                result.mergedWithExisting -> "Voce aggiornata e unita"
+                else -> "Voce aggiornata"
+            }
+            showSnackbar(msg)
         }
     }
 

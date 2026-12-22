@@ -664,7 +664,7 @@ fun QuickEditSheet(
     var source by rememberSaveable(recipe.id) { mutableStateOf(recipe.source) }
     var tagsText by rememberSaveable(recipe.id) { mutableStateOf(recipe.tags.joinToString(", ")) }
     var confirmDelete by rememberSaveable(recipe.id) { mutableStateOf(false) }
-    var duplicateError by remember { mutableStateOf<String?>(null) }
+    var validationError by remember { mutableStateOf<String?>(null) }
 
     val initialIngText = remember(recipe.id, recipe.ingredients) {
         recipe.ingredients.joinToString("\n") { formatExactIngredientLine(it) }
@@ -730,6 +730,20 @@ fun QuickEditSheet(
         else rebuildStepsPreservingNotes(recipe.steps, previewStepLines, previewParsedIngs)
     }
 
+    fun validateDraft(): String? {
+        val hasValidIngs = parsedIngLinesResult == null || parsedIngLinesResult.ingredients.isNotEmpty()
+        val parsedTime = timeText.toIntOrNull()
+        val parsedServings = servingsText.toIntOrNull()
+        return when {
+            title.trim().isEmpty() -> "Inserisci un titolo."
+            !hasValidIngs -> "Inserisci almeno un ingrediente valido."
+            previewStepLines.isEmpty() -> "Inserisci almeno un passaggio."
+            parsedTime == null || parsedTime !in 1..480 -> "Inserisci un tempo valido tra 1 e 480 minuti."
+            parsedServings == null || parsedServings !in 1..MAX_SERVINGS -> "Inserisci porzioni valide tra 1 e $MAX_SERVINGS."
+            else -> null
+        }
+    }
+
     fun buildEditedRecipe(): Recipe {
         val cleanTitle = title.trim().ifEmpty { recipe.title }
         val parsedTags = tagsText.split(",", ";", "#")
@@ -770,15 +784,12 @@ fun QuickEditSheet(
                 Text("Modifica rapida", style = MaterialTheme.typography.titleLarge)
                 TextButton(
                     onClick = {
-                        val hasValidIngs = parsedIngLinesResult == null || parsedIngLinesResult.ingredients.isNotEmpty()
-                        when {
-                            title.trim().isEmpty() -> duplicateError = "Inserisci un titolo prima di duplicare."
-                            !hasValidIngs -> duplicateError = "Inserisci almeno un ingrediente valido prima di duplicare."
-                            previewStepLines.isEmpty() -> duplicateError = "Inserisci almeno un passaggio prima di duplicare."
-                            else -> {
-                                duplicateError = null
-                                onDuplicate(buildEditedRecipe())
-                            }
+                        val err = validateDraft()
+                        if (err != null) {
+                            validationError = err
+                        } else {
+                            validationError = null
+                            onDuplicate(buildEditedRecipe())
                         }
                     }
                 ) {
@@ -787,9 +798,9 @@ fun QuickEditSheet(
                     Text("Duplica")
                 }
             }
-            if (duplicateError != null) {
+            if (validationError != null) {
                 Text(
-                    duplicateError!!,
+                    validationError!!,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.error
                 )
@@ -897,6 +908,14 @@ fun QuickEditSheet(
                 )
             }
 
+            if (validationError != null) {
+                Text(
+                    validationError!!,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -912,7 +931,15 @@ fun QuickEditSheet(
                     Text("Elimina")
                 }
                 Button(
-                    onClick = { onSave(buildEditedRecipe()) },
+                    onClick = {
+                        val err = validateDraft()
+                        if (err != null) {
+                            validationError = err
+                        } else {
+                            validationError = null
+                            onSave(buildEditedRecipe())
+                        }
+                    },
                     modifier = Modifier.weight(1.3f).height(50.dp),
                     shape = RoundedCornerShape(14.dp)
                 ) {
@@ -1375,16 +1402,13 @@ fun TonightSuggestionSheet(
     var pantryQuery by rememberSaveable { mutableStateOf("") }
     var shuffleSeed by rememberSaveable { mutableIntStateOf(0) }
 
-    val orderedRecipes = remember(recipes, shuffleSeed) {
-        if (shuffleSeed == 0) recipes else recipes.shuffled(kotlin.random.Random(shuffleSeed))
-    }
-
-    val suggestions = remember(orderedRecipes, maxTimeMin, pantryQuery) {
+    val suggestions = remember(recipes, maxTimeMin, pantryQuery, shuffleSeed) {
         suggestRecipesForTonight(
-            recipes = orderedRecipes,
+            recipes = recipes,
             maxTimeMin = maxTimeMin,
             pantryQuery = pantryQuery,
-            limit = 3
+            limit = 3,
+            shuffleSeed = shuffleSeed
         )
     }
 
