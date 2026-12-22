@@ -319,9 +319,10 @@ class FogliaRepository(private val context: Context) {
         val dest = File(photosDir, "photo_${UUID.randomUUID()}.jpg")
         runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            context.contentResolver.openInputStream(uri)?.use { input ->
+            val boundsStream = context.contentResolver.openInputStream(uri) ?: return@withContext null
+            boundsStream.use { input ->
                 BitmapFactory.decodeStream(input, null, bounds)
-            } ?: return@withContext null
+            }
 
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
                 return@withContext null
