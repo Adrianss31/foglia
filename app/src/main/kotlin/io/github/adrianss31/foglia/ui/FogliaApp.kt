@@ -94,6 +94,7 @@ fun FogliaApp(
     val recipes by viewModel.recipes.collectAsState()
     val servingsMap by viewModel.servingsMap.collectAsState()
     val checkedMap by viewModel.checkedIngs.collectAsState()
+    val checkedStepMap by viewModel.checkedStepIngs.collectAsState()
     val shoppingItems by viewModel.shoppingItems.collectAsState()
     val shoppingAisleOverrides by viewModel.shoppingAisleOverrides.collectAsState()
     val cookStepMap by viewModel.cookStepMap.collectAsState()
@@ -590,6 +591,7 @@ fun FogliaApp(
                             stepJumpNonce = cookStepJumpNonce,
                             currentServings = servingsMap[activeRecipe.id] ?: activeRecipe.baseServings,
                             checkedIndices = checkedMap[activeRecipe.id] ?: emptySet(),
+                            checkedStepKeys = checkedStepMap[activeRecipe.id] ?: emptySet(),
                             timersFlow = viewModel.timers,
                             volumeStepEvents = viewModel.volumeStepEvents,
                             onStepChanged = { stepIdx ->
@@ -601,6 +603,9 @@ fun FogliaApp(
                                 currentScreen = AppScreen.DETAIL
                             },
                             onToggleIngredient = { idx -> viewModel.toggleIngredientChecked(activeRecipe.id, idx) },
+                            onToggleStepIngredient = { stepIdx, ingIdx ->
+                                viewModel.toggleStepIngredientChecked(activeRecipe, stepIdx, ingIdx)
+                            },
                             onStartTimer = { sec, label, stepIdx, timerSubIdx ->
                                 ensureNotificationPermissionAndStartTimer(sec, label, activeRecipe.id, stepIdx, timerSubIdx)
                             },
@@ -713,6 +718,7 @@ fun FogliaApp(
     if (showShareSheet && activeRecipe != null) {
         ShareRecipeSheet(
             recipe = activeRecipe,
+            currentServings = servingsMap[activeRecipe.id] ?: activeRecipe.baseServings,
             onDismiss = { showShareSheet = false },
             onShareText = { md ->
                 showShareSheet = false
@@ -745,6 +751,8 @@ fun FogliaApp(
         AddToShoppingSheet(
             recipe = activeRecipe,
             currentServings = servings,
+            checkedIndices = checkedMap[activeRecipe.id] ?: emptySet(),
+            existingShoppingItems = shoppingItems,
             onDismiss = { showAddToShoppingSheet = false },
             onConfirm = { indices ->
                 viewModel.addRecipeIngredientsToShopping(activeRecipe, indices, servings)

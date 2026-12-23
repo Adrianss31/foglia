@@ -25,6 +25,7 @@ import io.github.adrianss31.foglia.data.reinsertRecipeSurgically
 import io.github.adrianss31.foglia.data.reinsertShoppingItemsSurgically
 import io.github.adrianss31.foglia.data.remapCheckedIngredientsAfterEdit
 import io.github.adrianss31.foglia.data.restoreRecipeCookedStats
+import io.github.adrianss31.foglia.data.toggleStepIngredientState
 import io.github.adrianss31.foglia.data.undoBackupImportSurgically
 import io.github.adrianss31.foglia.data.updateShoppingItemInList
 import io.github.adrianss31.foglia.data.updatedServingsAfterRecipeEdit
@@ -75,6 +76,9 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _checkedIngs = MutableStateFlow<Map<String, Set<Int>>>(emptyMap())
     val checkedIngs: StateFlow<Map<String, Set<Int>>> = _checkedIngs.asStateFlow()
+
+    private val _checkedStepIngs = MutableStateFlow<Map<String, Set<String>>>(emptyMap())
+    val checkedStepIngs: StateFlow<Map<String, Set<String>>> = _checkedStepIngs.asStateFlow()
 
     private val _darkThemeOverride = MutableStateFlow<Boolean?>(null)
     val darkThemeOverride: StateFlow<Boolean?> = _darkThemeOverride.asStateFlow()
@@ -139,6 +143,7 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         _darkThemeOverride.value = initialPrefs.darkThemeOverride
         _servingsMap.value = initialPrefs.servingsMap
         _checkedIngs.value = initialPrefs.checkedIngs
+        _checkedStepIngs.value = initialPrefs.checkedStepIngs
         _libraryGridMode.value = initialPrefs.libraryGridMode
         _librarySortOrder.value = initialPrefs.librarySortOrder
         _repeatExpiredTimerAlert.value = initialPrefs.repeatExpiredTimerAlert
@@ -178,6 +183,7 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
             darkThemeOverride = _darkThemeOverride.value,
             servingsMap = _servingsMap.value,
             checkedIngs = _checkedIngs.value,
+            checkedStepIngs = _checkedStepIngs.value,
             libraryGridMode = _libraryGridMode.value,
             librarySortOrder = _librarySortOrder.value,
             repeatExpiredTimerAlert = _repeatExpiredTimerAlert.value,
@@ -410,18 +416,20 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         val prevCookedCount = prevRecipe?.cookedCount ?: 0
         val prevServings = _servingsMap.value[recipeId]
         val prevChecked = _checkedIngs.value[recipeId]
+        val prevCheckedSteps = _checkedStepIngs.value[recipeId]
         val prevCookStep = _cookStepMap.value[recipeId]
 
         markRecipeCooked(recipeId)
 
-        val hadProgress = prevServings != null || !prevChecked.isNullOrEmpty() || prevCookStep != null
+        val hadProgress = prevServings != null || !prevChecked.isNullOrEmpty() || !prevCheckedSteps.isNullOrEmpty() || prevCookStep != null
         if (hadProgress) {
             _servingsMap.update { it - recipeId }
             _checkedIngs.update { it - recipeId }
+            _checkedStepIngs.update { it - recipeId }
             _cookStepMap.update { it - recipeId }
             persistPrefs()
         }
-        val msg = if (prevServings != null || !prevChecked.isNullOrEmpty()) {
+        val msg = if (prevServings != null || !prevChecked.isNullOrEmpty() || !prevCheckedSteps.isNullOrEmpty()) {
             "Ricetta completata — spunte e porzioni azzerate"
         } else {
             "Ricetta completata — buon appetito!"
@@ -441,6 +449,7 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
                 if (hadProgress) {
                     if (prevServings != null) _servingsMap.update { it + (recipeId to prevServings) }
                     if (prevChecked != null) _checkedIngs.update { it + (recipeId to prevChecked) }
+                    if (prevCheckedSteps != null) _checkedStepIngs.update { it + (recipeId to prevCheckedSteps) }
                     if (prevCookStep != null) _cookStepMap.update { it + (recipeId to prevCookStep) }
                     persistPrefs()
                 }
@@ -541,12 +550,37 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
             val updated = if (index in current) current - index else current + index
             map + (recipeId to updated)
         }
+        _checkedStepIngs.update { map ->
+            val currentSteps = map[recipeId] ?: return@update map
+            val cleaned = currentSteps.filterNot { it.endsWith(":$index") }.toSet()
+            if (cleaned.isEmpty()) map - recipeId else map + (recipeId to cleaned)
+        }
+        persistPrefs()
+    }
+
+    fun toggleStepIngredientChecked(recipe: Recipe, stepIndex: Int, ingIndex: Int) {
+        val currentGlobal = _checkedIngs.value[recipe.id] ?: emptySet()
+        val currentSteps = _checkedStepIngs.value[recipe.id] ?: emptySet()
+        val (nextGlobal, nextSteps) = toggleStepIngredientState(
+            recipe = recipe,
+            stepIndex = stepIndex,
+            ingIndex = ingIndex,
+            globalChecked = currentGlobal,
+            stepChecked = currentSteps
+        )
+        _checkedIngs.update { map ->
+            if (nextGlobal.isEmpty()) map - recipe.id else map + (recipe.id to nextGlobal)
+        }
+        _checkedStepIngs.update { map ->
+            if (nextSteps.isEmpty()) map - recipe.id else map + (recipe.id to nextSteps)
+        }
         persistPrefs()
     }
 
     fun resetRecipeProgress(recipeId: String) {
         _servingsMap.update { it - recipeId }
         _checkedIngs.update { it - recipeId }
+        _checkedStepIngs.update { it - recipeId }
         _cookStepMap.update { it - recipeId }
         persistPrefs()
         showSnackbar("Porzioni e spunte ripristinate")

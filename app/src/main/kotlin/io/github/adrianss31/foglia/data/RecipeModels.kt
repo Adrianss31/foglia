@@ -229,12 +229,93 @@ data class FogliaUserPrefs(
     val darkThemeOverride: Boolean? = null,
     val servingsMap: Map<String, Int> = emptyMap(),
     val checkedIngs: Map<String, Set<Int>> = emptyMap(),
+    val checkedStepIngs: Map<String, Set<String>> = emptyMap(),
     val libraryGridMode: Boolean = false,
     val librarySortOrder: LibrarySortOrder = LibrarySortOrder.RECENT,
     val repeatExpiredTimerAlert: Boolean = true,
     val shoppingAisleOverrides: Map<String, ShoppingAisle> = emptyMap(),
     val cookStepMap: Map<String, Int> = emptyMap()
 )
+
+fun stepIngredientKey(stepIndex: Int, ingIndex: Int): String = "$stepIndex:$ingIndex"
+
+fun ingredientUsedInMultipleStepsOrPartial(recipe: Recipe, ingIndex: Int): Boolean {
+    val matchingSteps = recipe.steps.withIndex().filter { (_, st) -> ingIndex in st.ingIndices }
+    if (matchingSteps.size > 1) return true
+    val single = matchingSteps.firstOrNull() ?: return false
+    val ing = recipe.ingredients.getOrNull(ingIndex) ?: return false
+    val frac = single.value.ingFractions[ingIndex] ?: detectStepIngredientFraction(single.value.text, ing)
+    return frac != null && frac < 0.999
+}
+
+fun isStepIngredientChecked(
+    recipe: Recipe,
+    stepIndex: Int,
+    ingIndex: Int,
+    globalChecked: Set<Int>,
+    stepChecked: Set<String>
+): Boolean {
+    return if (ingredientUsedInMultipleStepsOrPartial(recipe, ingIndex)) {
+        ingIndex in globalChecked || stepIngredientKey(stepIndex, ingIndex) in stepChecked
+    } else {
+        ingIndex in globalChecked
+    }
+}
+
+fun toggleStepIngredientState(
+    recipe: Recipe,
+    stepIndex: Int,
+    ingIndex: Int,
+    globalChecked: Set<Int>,
+    stepChecked: Set<String>
+): Pair<Set<Int>, Set<String>> {
+    if (!ingredientUsedInMultipleStepsOrPartial(recipe, ingIndex)) {
+        val nextGlobal = if (ingIndex in globalChecked) globalChecked - ingIndex else globalChecked + ingIndex
+        return nextGlobal to stepChecked
+    }
+    val occurrences = recipe.steps.indices.filter { ingIndex in recipe.steps[it].ingIndices }
+    val key = stepIngredientKey(stepIndex, ingIndex)
+    if (ingIndex in globalChecked) {
+        // Was globally checked: uncheck only this step occurrence, keep remaining occurrences checked
+        val nextGlobal = globalChecked - ingIndex
+        val otherKeys = occurrences.filter { it != stepIndex }.map { stepIngredientKey(it, ingIndex) }
+        val nextStep = (stepChecked - key) + otherKeys
+        return nextGlobal to nextStep
+    }
+    val nextStep = if (key in stepChecked) stepChecked - key else stepChecked + key
+    val allOccurrencesChecked = occurrences.isNotEmpty() && occurrences.all { stepIngredientKey(it, ingIndex) in nextStep }
+    return if (allOccurrencesChecked) {
+        val cleanedStep = nextStep.filterNot { it.endsWith(":$ingIndex") }.toSet()
+        (globalChecked + ingIndex) to cleanedStep
+    } else {
+        globalChecked to nextStep
+    }
+}
+
+enum class ShoppingPreselectSkipReason(val badge: String) {
+    CHECKED_IN_RECIPE("già spuntato"),
+    ALREADY_IN_LIST("già in lista")
+}
+
+fun computeAddToShoppingPreselection(
+    recipe: Recipe,
+    checkedIndices: Set<Int>,
+    existingShoppingItems: List<ShoppingItem>
+): Pair<Set<Int>, Map<Int, ShoppingPreselectSkipReason>> {
+    val activeListNames = existingShoppingItems
+        .filter { !it.checked }
+        .mapTo(HashSet()) { normalizeForSearch(it.name) }
+    val preselected = linkedSetOf<Int>()
+    val skippedReasons = linkedMapOf<Int, ShoppingPreselectSkipReason>()
+    recipe.ingredients.forEachIndexed { idx, ing ->
+        when {
+            idx in checkedIndices -> skippedReasons[idx] = ShoppingPreselectSkipReason.CHECKED_IN_RECIPE
+            normalizeForSearch(ing.name) in activeListNames -> skippedReasons[idx] = ShoppingPreselectSkipReason.ALREADY_IN_LIST
+            else -> preselected += idx
+        }
+    }
+    return preselected to skippedReasons
+}
 
 fun restoreRecipeCookedStats(
     recipes: List<Recipe>,
@@ -1272,6 +1353,14 @@ fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
     val recipeNoteRegex = Regex("""^>\s*\*?\*?nota\s*:\*?\*?\s*(.+)$""", RegexOption.IGNORE_CASE)
     val recipeNoteContRegex = Regex("""^>\s*(.+)$""")
     val stepNoteRegex = Regex("""^[_*]*nota\s*:\s*(.+?)[_*]*$""", RegexOption.IGNORE_CASE)
+    val extraSectionHeaderRegex = Regex(
+        """^(?:#{1,6}\s*)?\*{0,2}(note|nota|consigli|consiglio|conservazione|varianti|variante|suggerimenti|suggerimento|abbinamenti|trucchi|curiosit[aà])(?:\s+dello\s+chef|\s+utili)?\s*:?\*{0,2}$""",
+        RegexOption.IGNORE_CASE
+    )
+    val extraSectionInlineRegex = Regex(
+        """^(?:#{1,6}\s*)?\*{0,2}(note|consigli|consiglio|conservazione|varianti|variante|suggerimenti|suggerimento|abbinamenti|trucchi)\*{0,2}\s*:\s*(.+)$""",
+        RegexOption.IGNORE_CASE
+    )
 
     for (i in 1 until lines.size) {
         val line = lines[i]
@@ -1296,6 +1385,23 @@ fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
             mode = "step"
             continue
         }
+        if ((mode == "step" || mode == "extra") && rawSteps.isNotEmpty()) {
+            if (extraSectionHeaderRegex.matches(line)) {
+                inRecipeNoteBlock = false
+                mode = "extra"
+                continue
+            }
+            val inlineExtra = extraSectionInlineRegex.matchEntire(line)
+            if (inlineExtra != null) {
+                inRecipeNoteBlock = false
+                mode = "extra"
+                val content = inlineExtra.groupValues[2].replace("**", "").trim()
+                if (content.isNotEmpty()) {
+                    recipeNote = if (recipeNote.isEmpty()) content else "$recipeNote\n$content"
+                }
+                continue
+            }
+        }
         recipeNoteRegex.matchEntire(line)?.let { m ->
             val extracted = m.groupValues[1].trim()
             if (extracted.isNotEmpty()) {
@@ -1315,6 +1421,14 @@ fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
             } else {
                 inRecipeNoteBlock = false
             }
+        }
+
+        if (mode == "extra") {
+            val cleanedExtra = line.replace(Regex("""^[-*•]\s*"""), "").replace("**", "").trim()
+            if (cleanedExtra.isNotEmpty()) {
+                recipeNote = if (recipeNote.isEmpty()) cleanedExtra else "$recipeNote\n$cleanedExtra"
+            }
+            continue
         }
 
         if (mode == "ing" || (Regex("""^[-*•]""").containsMatchIn(line) && mode != "step")) {
@@ -1456,11 +1570,19 @@ fun diagnoseLLMRecipeFailure(raw: String): String? {
     }
 }
 
-fun toFogliaMarkdown(recipe: Recipe, includeNotes: Boolean = false): String {
+fun toFogliaMarkdown(
+    recipe: Recipe,
+    includeNotes: Boolean = false,
+    targetServings: Int? = null
+): String {
+    val effectiveServings = targetServings?.coerceAtLeast(1) ?: recipe.baseServings.coerceAtLeast(1)
+    val factor = effectiveServings.toDouble() / recipe.baseServings.coerceAtLeast(1)
+    val isScaled = abs(factor - 1.0) > 0.001
+
     val sb = StringBuilder()
     sb.appendLine("# ${recipe.title}")
     val metaParts = mutableListOf(
-        "Porzioni: ${recipe.baseServings}",
+        "Porzioni: $effectiveServings",
         "Tempo: ${recipe.timeMin} min",
         "Categoria: ${recipe.category}"
     )
@@ -1481,16 +1603,25 @@ fun toFogliaMarkdown(recipe: Recipe, includeNotes: Boolean = false): String {
 
     sb.appendLine("## Ingredienti")
     recipe.ingredients.forEach { ing ->
-        sb.appendLine("- ${formatExactIngredientLine(ing)}")
+        val scaledIng = if (isScaled) {
+            ing.copy(
+                amount = ing.amount?.let { it * factor },
+                maxAmount = ing.maxAmount?.let { it * factor }
+            )
+        } else {
+            ing
+        }
+        sb.appendLine("- ${formatExactIngredientLine(scaledIng)}")
     }
     sb.appendLine()
 
     sb.appendLine("## Preparazione")
     recipe.steps.forEachIndexed { idx, step ->
+        val stepText = if (isScaled) scaleStepText(step.text, factor, recipe.ingredients) else step.text
         val timerSuffix = step.allDurationsSec.joinToString("") { sec ->
             if (sec >= 60 && sec % 60 == 0) " [timer: ${sec / 60} min]" else " [timer: $sec sec]"
         }
-        sb.appendLine("${idx + 1}. ${step.text}$timerSuffix")
+        sb.appendLine("${idx + 1}. $stepText$timerSuffix")
         if (includeNotes && step.note.isNotBlank()) {
             step.note.lines().map { it.trim() }.filter { it.isNotEmpty() }.forEach { noteLine ->
                 sb.appendLine("   _Nota: ${noteLine}_")
@@ -1927,19 +2058,18 @@ fun suggestRecipesForTonight(
 
     fun scoreWithTerms(terms: List<Pair<String, List<String>>>): List<Pair<Int, RecipeSuggestion>> {
         return candidates.mapNotNull { r ->
-            val matched = if (terms.isEmpty()) {
-                emptyList()
-            } else {
-                terms.mapNotNull { (rawTerm, termStems) ->
+            val matchedIngredients = mutableListOf<String>()
+            val matchedInTitle = mutableListOf<String>()
+            if (terms.isNotEmpty()) {
+                terms.forEach { (rawTerm, termStems) ->
                     val matchedIng = r.ingredients.firstOrNull { textMatchesPantryTokens(it.name, termStems) }
                     when {
-                        matchedIng != null -> matchedIng.name
-                        textMatchesPantryTokens(r.title, termStems) -> rawTerm
-                        else -> null
+                        matchedIng != null -> if (matchedIng.name !in matchedIngredients) matchedIngredients += matchedIng.name
+                        textMatchesPantryTokens(r.title, termStems) -> if (rawTerm !in matchedInTitle) matchedInTitle += rawTerm
                     }
-                }.distinct()
+                }
             }
-            if (terms.isNotEmpty() && matched.isEmpty()) {
+            if (terms.isNotEmpty() && matchedIngredients.isEmpty() && matchedInTitle.isEmpty()) {
                 return@mapNotNull null
             }
 
@@ -1954,12 +2084,15 @@ fun suggestRecipesForTonight(
             }
             val favBoost = if (r.favorite) 6 else 0
             val speedBoost = if (r.timeMin <= 20) 5 else 0
-            val score = matched.size * 50 + freshnessScore + favBoost + speedBoost
+            val score = matchedIngredients.size * 50 + matchedInTitle.size * 15 + freshnessScore + favBoost + speedBoost
 
             val reason = when {
-                matched.isNotEmpty() -> {
-                    val label = if (matched.size == 1) "1 ingrediente in frigo" else "${matched.size} ingredienti in frigo"
-                    "$label (${matched.joinToString(", ")})"
+                matchedIngredients.isNotEmpty() -> {
+                    val label = if (matchedIngredients.size == 1) "1 ingrediente in frigo" else "${matchedIngredients.size} ingredienti in frigo"
+                    "$label (${matchedIngredients.joinToString(", ")})"
+                }
+                matchedInTitle.isNotEmpty() -> {
+                    "Nel titolo (${matchedInTitle.joinToString(", ")})"
                 }
                 daysSinceCooked == null -> "Mai provata · ${r.timeMin} min"
                 daysSinceCooked >= 7 -> "Non la cucini da $daysSinceCooked giorni"
@@ -1967,7 +2100,7 @@ fun suggestRecipesForTonight(
                 else -> "Ottima idea per stasera · ${r.timeMin} min"
             }
 
-            score to RecipeSuggestion(recipe = r, matchedIngredients = matched, reason = reason)
+            score to RecipeSuggestion(recipe = r, matchedIngredients = matchedIngredients, reason = reason)
         }
     }
 

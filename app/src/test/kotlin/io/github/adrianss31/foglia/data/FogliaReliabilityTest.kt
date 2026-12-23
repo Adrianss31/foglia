@@ -1766,4 +1766,161 @@ class FogliaReliabilityTest {
         assertEquals(45, parseLLMRecipe(sampleWithHeader("Preparazione: 15 min | Cottura: 30 min"))!!.timeMin)
         assertEquals(60, parseLLMRecipe(sampleWithHeader("Tempo totale: 1 ora (15 min + 45 min)"))!!.timeMin)
     }
+
+    // --- Issue #111: AddToShoppingSheet preselection skips checked & already-in-list items ---
+
+    @Test
+    fun computeAddToShoppingPreselection_skipsCheckedAndActiveShoppingItems() {
+        val recipe = Recipe(
+            id = "r1",
+            title = "Pasta",
+            ingredients = listOf(
+                Ingredient(amount = 200.0, unit = "g", name = "Pasta"),
+                Ingredient(amount = 100.0, unit = "g", name = "Pecorino"),
+                Ingredient(amount = 1.0, unit = "cucchiaio", name = "Pepe nero"),
+                Ingredient(amount = 1.0, unit = "", name = "Limone")
+            )
+        )
+        val existingList = listOf(
+            ShoppingItem(id = "s1", name = "Pecorino", amount = 50.0, unit = "g", checked = false),
+            ShoppingItem(id = "s2", name = "Limone", amount = 1.0, unit = "", checked = true) // already in cart -> still preselect!
+        )
+        val (selected, skipped) = computeAddToShoppingPreselection(
+            recipe = recipe,
+            checkedIndices = setOf(2), // Pepe nero already checked in Detail
+            existingShoppingItems = existingList
+        )
+        assertEquals(setOf(0, 3), selected)
+        assertEquals(ShoppingPreselectSkipReason.ALREADY_IN_LIST, skipped[1])
+        assertEquals(ShoppingPreselectSkipReason.CHECKED_IN_RECIPE, skipped[2])
+        assertNull(skipped[0])
+        assertNull(skipped[3])
+    }
+
+    // --- Issue #112: Trailing LLM sections (Note/Consigli/Conservazione/Varianti) do not become steps ---
+
+    @Test
+    fun parseLLMRecipeDetailed_capturesTrailingExtraSectionsAsNotesNotSteps() {
+        val raw = """
+            # Polpette al Sugo
+            Porzioni: 4 | Tempo: 35 min | Categoria: Secondi
+
+            ## Ingredienti
+            - 500 g Carne macinata
+            - 400 g Passata di pomodoro
+
+            ## Preparazione
+            1. Forma le polpette e rosolale in padella. [timer: 5 min]
+            2. Aggiungi la passata e cuoci coperto. [timer: 20 min]
+
+            ## Consigli
+            - Puoi riscaldarle per 5 minuti prima di servire.
+
+            **Conservazione:**
+            Si conservano in frigo per 2 giorni.
+        """.trimIndent()
+        val parsed = parseLLMRecipeDetailed(raw)
+        assertNotNull(parsed)
+        assertEquals(2, parsed!!.recipe.steps.size)
+        assertFalse(parsed.recipe.steps.any { it.text.contains("Consigli", ignoreCase = true) })
+        assertTrue(parsed.recipe.note.contains("riscaldarle"))
+        assertTrue(parsed.recipe.note.contains("2 giorni"))
+    }
+
+    // --- Issue #114: Per-step ingredient check for fractional / multi-step ingredients ---
+
+    @Test
+    fun toggleStepIngredientState_tracksFractionalMultiStepOccurrencesIndependently() {
+        val recipe = Recipe(
+            id = "cake",
+            title = "Torta",
+            ingredients = listOf(
+                Ingredient(amount = 200.0, unit = "g", name = "Farina"),
+                Ingredient(amount = 100.0, unit = "g", name = "Zucchero")
+            ),
+            steps = listOf(
+                RecipeStep(text = "Aggiungi metà della farina.", ingIndices = listOf(0), ingFractions = mapOf(0 to 0.5)),
+                RecipeStep(text = "Unisci lo zucchero.", ingIndices = listOf(1)),
+                RecipeStep(text = "Aggiungi la restante metà della farina.", ingIndices = listOf(0), ingFractions = mapOf(0 to 0.5))
+            )
+        )
+
+        // Checking Farina in step 0 does NOT mark Farina checked in step 2 or globally
+        val (g1, s1) = toggleStepIngredientState(recipe, stepIndex = 0, ingIndex = 0, globalChecked = emptySet(), stepChecked = emptySet())
+        assertFalse(0 in g1)
+        assertTrue(isStepIngredientChecked(recipe, 0, 0, g1, s1))
+        assertFalse(isStepIngredientChecked(recipe, 2, 0, g1, s1))
+
+        // Checking Farina in step 2 promotes it to globally checked (all occurrences done)
+        val (g2, s2) = toggleStepIngredientState(recipe, stepIndex = 2, ingIndex = 0, globalChecked = g1, stepChecked = s1)
+        assertTrue(0 in g2)
+        assertTrue(isStepIngredientChecked(recipe, 0, 0, g2, s2))
+        assertTrue(isStepIngredientChecked(recipe, 2, 0, g2, s2))
+
+        // Single-step whole ingredient (Zucchero) toggles globally directly
+        val (g3, _) = toggleStepIngredientState(recipe, stepIndex = 1, ingIndex = 1, globalChecked = emptySet(), stepChecked = emptySet())
+        assertTrue(1 in g3)
+    }
+
+    // --- Issue #115: Scaled Markdown export round-trips coherently ---
+
+    @Test
+    fun toFogliaMarkdown_withTargetServingsScalesServingsIngredientsAndSteps() {
+        val recipe = Recipe(
+            id = "s1",
+            title = "Pasta al Limone",
+            baseServings = 2,
+            timeMin = 15,
+            ingredients = listOf(
+                Ingredient(amount = 200.0, unit = "g", name = "Pasta"),
+                Ingredient(amount = 1.0, unit = "", name = "Limone")
+            ),
+            steps = listOf(
+                RecipeStep(text = "Cuoci 200 g di pasta e aggiungi 1 limone.")
+            )
+        )
+        val scaledMd = toFogliaMarkdown(recipe, targetServings = 6)
+        assertTrue(scaledMd.contains("Porzioni: 6"))
+        assertTrue(scaledMd.contains("- 600 g Pasta"))
+        assertTrue(scaledMd.contains("- 3 Limone"))
+        assertTrue(scaledMd.contains("600 g di pasta"))
+
+        val reimported = parseLLMRecipe(scaledMd)!!
+        assertEquals(6, reimported.baseServings)
+        assertEquals(600.0, reimported.ingredients[0].amount!!, 0.01)
+        assertEquals(3.0, reimported.ingredients[1].amount!!, 0.01)
+    }
+
+    // --- Issue #116: Title-only match in suggestRecipesForTonight is not "ingrediente in frigo" ---
+
+    @Test
+    fun suggestRecipesForTonight_distinguishesTitleOnlyMatchFromIngredientMatch() {
+        val titleOnly = Recipe(
+            id = "title-only",
+            title = "Pollo al Limone",
+            timeMin = 20,
+            ingredients = listOf(
+                Ingredient(amount = 400.0, unit = "g", name = "Pollo"),
+                Ingredient(amount = 50.0, unit = "ml", name = "Succo di agrumi")
+            )
+        )
+        val realIngredient = Recipe(
+            id = "real-ing",
+            title = "Pasta Cremosa",
+            timeMin = 25,
+            ingredients = listOf(
+                Ingredient(amount = 200.0, unit = "g", name = "Pasta"),
+                Ingredient(amount = 1.0, unit = "", name = "Limone")
+            )
+        )
+
+        val results = suggestRecipesForTonight(listOf(titleOnly, realIngredient), pantryQuery = "limone")
+        assertEquals(2, results.size)
+        // Real ingredient match ranks higher than title-only match
+        assertEquals("real-ing", results[0].recipe.id)
+        assertTrue(results[0].reason.contains("ingrediente in frigo"))
+        assertEquals("title-only", results[1].recipe.id)
+        assertFalse(results[1].reason.contains("ingrediente in frigo"))
+        assertTrue(results[1].reason.contains("Nel titolo"))
+    }
 }

@@ -158,21 +158,37 @@ object TimerManager {
         }
     }
 
+    private fun sendDismissAlertToService(context: Context, id: String) {
+        val intent = Intent(context.applicationContext, TimerService::class.java).apply {
+            action = TimerService.ACTION_DISMISS_ALERT
+            putExtra(TimerService.EXTRA_TIMER_ID, id)
+        }
+        runCatching { context.applicationContext.startService(intent) }
+    }
+
     fun addMinute(context: Context, id: String) {
         ensureInitialized(context)
+        val wasFinished = _timers.value.any { it.id == id && it.finished }
         val now = System.currentTimeMillis()
         _timers.update { list ->
             list.map { t -> if (t.id == id) applyAddMinute(t, now) else t }
         }
         persist()
         syncService(context.applicationContext)
+        if (wasFinished) {
+            sendDismissAlertToService(context, id)
+        }
     }
 
     fun removeTimer(context: Context, id: String) {
         ensureInitialized(context)
+        val wasFinished = _timers.value.any { it.id == id && it.finished }
         _timers.update { list -> list.filterNot { it.id == id } }
         persist()
         syncService(context.applicationContext)
+        if (wasFinished) {
+            sendDismissAlertToService(context, id)
+        }
     }
 
     fun dismissPrompt(context: Context, id: String, notifyService: Boolean = true) {
@@ -182,11 +198,7 @@ object TimerManager {
         }
         persist()
         if (notifyService) {
-            val intent = Intent(context.applicationContext, TimerService::class.java).apply {
-                action = TimerService.ACTION_DISMISS_ALERT
-                putExtra(TimerService.EXTRA_TIMER_ID, id)
-            }
-            runCatching { context.applicationContext.startService(intent) }
+            sendDismissAlertToService(context, id)
         }
     }
 

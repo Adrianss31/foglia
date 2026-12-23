@@ -99,6 +99,7 @@ import io.github.adrianss31.foglia.data.ActiveTimer
 import io.github.adrianss31.foglia.data.Recipe
 import io.github.adrianss31.foglia.data.RecipeStep
 import io.github.adrianss31.foglia.data.detectStepIngredientFraction
+import io.github.adrianss31.foglia.data.isStepIngredientChecked
 import io.github.adrianss31.foglia.timer.TimerManager
 import io.github.adrianss31.foglia.data.formatClock
 import io.github.adrianss31.foglia.data.formatDurationShort
@@ -127,11 +128,13 @@ fun CookModeScreen(
     stepJumpNonce: Int = 0,
     currentServings: Int,
     checkedIndices: Set<Int>,
+    checkedStepKeys: Set<String> = emptySet(),
     timersFlow: StateFlow<List<ActiveTimer>>,
     volumeStepEvents: SharedFlow<Int>,
     onStepChanged: (Int) -> Unit = {},
     onClose: () -> Unit,
     onToggleIngredient: (Int) -> Unit,
+    onToggleStepIngredient: (Int, Int) -> Unit = { _, ingIdx -> onToggleIngredient(ingIdx) },
     onStartTimer: (Int, String, Int, Int) -> Unit,
     onToggleTimer: (String) -> Unit,
     onAddMinuteTimer: (String) -> Unit,
@@ -645,8 +648,9 @@ fun CookModeScreen(
                             pageIdx = pageIdx,
                             factor = factor,
                             checkedIndices = checkedIndices,
+                            checkedStepKeys = checkedStepKeys,
                             timers = timers,
-                            onToggleIngredient = onToggleIngredient,
+                            onToggleStepIngredient = onToggleStepIngredient,
                             onStartTimer = onStartTimer,
                             onToggleTimer = onToggleTimer
                         )
@@ -676,8 +680,9 @@ fun CookModeScreen(
                             pageIdx = pageIdx,
                             factor = factor,
                             checkedIndices = checkedIndices,
+                            checkedStepKeys = checkedStepKeys,
                             timers = timers,
-                            onToggleIngredient = onToggleIngredient,
+                            onToggleStepIngredient = onToggleStepIngredient,
                             onStartTimer = onStartTimer,
                             onToggleTimer = onToggleTimer
                         )
@@ -883,8 +888,9 @@ private fun CookStepIngredientsAndTimers(
     pageIdx: Int,
     factor: Double,
     checkedIndices: Set<Int>,
+    checkedStepKeys: Set<String>,
     timers: List<ActiveTimer>,
-    onToggleIngredient: (Int) -> Unit,
+    onToggleStepIngredient: (Int, Int) -> Unit,
     onStartTimer: (Int, String, Int, Int) -> Unit,
     onToggleTimer: (String) -> Unit
 ) {
@@ -897,13 +903,19 @@ private fun CookStepIngredientsAndTimers(
         ) {
             step.ingIndices.forEach { ingIdx ->
                 val ing = recipe.ingredients.getOrNull(ingIdx) ?: return@forEach
-                val isChecked = ingIdx in checkedIndices
+                val isChecked = isStepIngredientChecked(
+                    recipe = recipe,
+                    stepIndex = pageIdx,
+                    ingIndex = ingIdx,
+                    globalChecked = checkedIndices,
+                    stepChecked = checkedStepKeys
+                )
                 val stepFraction = step.ingFractions[ingIdx] ?: detectStepIngredientFraction(step.text, ing)
                 val qty = formatStepIngredientQuantity(ing, factor, stepFraction)
                 Surface(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onToggleIngredient(ingIdx)
+                        onToggleStepIngredient(pageIdx, ingIdx)
                     },
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),

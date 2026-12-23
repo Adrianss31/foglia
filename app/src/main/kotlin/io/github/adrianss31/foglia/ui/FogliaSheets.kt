@@ -86,8 +86,10 @@ import io.github.adrianss31.foglia.data.LLM_PRESET_RISOTTO
 import io.github.adrianss31.foglia.data.MAX_SERVINGS
 import io.github.adrianss31.foglia.data.RECIPE_SOURCES
 import io.github.adrianss31.foglia.data.Recipe
+import io.github.adrianss31.foglia.data.ShoppingItem
 import io.github.adrianss31.foglia.data.buildAiRefinePrompt
 import io.github.adrianss31.foglia.data.buildPromptTemplate
+import io.github.adrianss31.foglia.data.computeAddToShoppingPreselection
 import io.github.adrianss31.foglia.data.diagnoseLLMRecipeFailure
 import io.github.adrianss31.foglia.data.findDuplicateRecipeByTitle
 import io.github.adrianss31.foglia.data.formatExactIngredientLine
@@ -1074,6 +1076,7 @@ fun CookIngredientsSheet(
 @Composable
 fun ShareRecipeSheet(
     recipe: Recipe,
+    currentServings: Int = recipe.baseServings,
     onDismiss: () -> Unit,
     onShareText: (String) -> Unit,
     onCopied: () -> Unit
@@ -1082,8 +1085,16 @@ fun ShareRecipeSheet(
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     var includeNotes by remember { mutableStateOf(false) }
+    val isScaledFromBase = currentServings != recipe.baseServings
+    var useScaledServings by remember(recipe.id, currentServings) { mutableStateOf(isScaledFromBase) }
     val hasAnyNotes = recipe.note.isNotBlank() || recipe.steps.any { it.note.isNotBlank() }
-    val markdown = remember(recipe, includeNotes) { toFogliaMarkdown(recipe, includeNotes = includeNotes) }
+    val markdown = remember(recipe, includeNotes, useScaledServings, currentServings) {
+        toFogliaMarkdown(
+            recipe = recipe,
+            includeNotes = includeNotes,
+            targetServings = if (useScaledServings && isScaledFromBase) currentServings else null
+        )
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1105,6 +1116,24 @@ fun ShareRecipeSheet(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            if (isScaledFromBase) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Dosi scalate ($currentServings porzioni)", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Base ricetta: ${recipe.baseServings} porzioni",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(checked = useScaledServings, onCheckedChange = { useScaledServings = it })
+                }
+            }
 
             if (hasAnyNotes) {
                 Row(
@@ -1167,12 +1196,17 @@ fun ShareRecipeSheet(
 fun AddToShoppingSheet(
     recipe: Recipe,
     currentServings: Int,
+    checkedIndices: Set<Int> = emptySet(),
+    existingShoppingItems: List<ShoppingItem> = emptyList(),
     onDismiss: () -> Unit,
     onConfirm: (Set<Int>) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val factor = currentServings.toDouble() / recipe.baseServings.coerceAtLeast(1)
-    var selected by remember(recipe.id) { mutableStateOf(recipe.ingredients.indices.toSet()) }
+    val (initialSelected, skipReasons) = remember(recipe.id, checkedIndices, existingShoppingItems) {
+        computeAddToShoppingPreselection(recipe, checkedIndices, existingShoppingItems)
+    }
+    var selected by remember(recipe.id, initialSelected) { mutableStateOf(initialSelected) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1253,11 +1287,20 @@ fun AddToShoppingSheet(
                         modifier = Modifier.width(82.dp)
                     )
                     Spacer(Modifier.width(12.dp))
-                    Text(
-                        text = ing.name,
-                        style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = ing.name,
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        val skipBadge = skipReasons[idx]?.badge
+                        if (skipBadge != null) {
+                            Text(
+                                text = skipBadge,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
