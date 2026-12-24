@@ -72,11 +72,18 @@ class TimerService : Service() {
 
         val activeList = TimerManager.timers.value
         val hasRunning = activeList.any { it.running && !it.finished }
+        val hasUnfinished = activeList.any { !it.finished }
 
         if (hasRunning) {
             promoteOrUpdateOngoing(activeList)
             ensureTickerRunning()
             return START_STICKY
+        } else if (hasUnfinished) {
+            // Keep foreground notification visible in paused state with "Riprendi" action, without ticking
+            tickerJob?.cancel()
+            tickerJob = null
+            promoteOrUpdateOngoing(activeList)
+            return START_NOT_STICKY
         } else if (unacknowledgedExpiredIds.isNotEmpty() && repeatAlertJob?.isActive == true) {
             tickerJob?.cancel()
             tickerJob = null

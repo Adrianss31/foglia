@@ -132,6 +132,7 @@ fun CookModeScreen(
     timersFlow: StateFlow<List<ActiveTimer>>,
     volumeStepEvents: SharedFlow<Int>,
     onStepChanged: (Int) -> Unit = {},
+    onSpeakingChanged: (Boolean) -> Unit = {},
     onClose: () -> Unit,
     onToggleIngredient: (Int) -> Unit,
     onToggleStepIngredient: (Int, Int) -> Unit = { _, ingIdx -> onToggleIngredient(ingIdx) },
@@ -157,6 +158,11 @@ fun CookModeScreen(
     var showTtsInfoDialog by remember { mutableStateOf(false) }
     var isSpeaking by remember { mutableStateOf(false) }
     var ttsEngine by remember { mutableStateOf<TextToSpeech?>(null) }
+
+    DisposableEffect(isSpeaking) {
+        onSpeakingChanged(isSpeaking)
+        onDispose { onSpeakingChanged(false) }
+    }
 
     val pagerState = rememberPagerState(initialPage = initialStep.coerceIn(0, (recipe.steps.size - 1).coerceAtLeast(0))) {
         recipe.steps.size.coerceAtLeast(1)

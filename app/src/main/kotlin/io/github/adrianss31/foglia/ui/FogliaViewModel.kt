@@ -135,6 +135,9 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     @Volatile
     var isCookModeActive: Boolean = false
 
+    @Volatile
+    var isTtsSpeaking: Boolean = false
+
     init {
         TimerManager.ensureInitialized(appCtx)
         // Load lightweight prefs & shopping list synchronously before UI is interactive so user
@@ -524,16 +527,27 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun removePhoto(recipeId: String) {
-        val oldPhoto = _recipes.value.firstOrNull { it.id == recipeId }?.photo
+        val oldPhoto = _recipes.value.firstOrNull { it.id == recipeId }?.photo ?: return
         val next = _recipes.value.map {
             if (it.id == recipeId) it.copy(photo = null) else it
         }
         persistRecipes(next) {
-            val activeRefs = _recipes.value.mapNotNull { it.photo }.toSet()
-            viewModelScope.launch {
-                repo.deleteManagedPhotoIfUnused(oldPhoto, activeRefs)
-            }
-            showSnackbar("Foto rimossa")
+            showSnackbar(
+                msg = "Foto rimossa",
+                actionLabel = "Annulla",
+                onAction = {
+                    val restored = _recipes.value.map {
+                        if (it.id == recipeId && it.photo == null) it.copy(photo = oldPhoto) else it
+                    }
+                    persistRecipes(restored)
+                },
+                onDismissed = {
+                    val activeRefs = _recipes.value.mapNotNull { it.photo }.toSet()
+                    viewModelScope.launch {
+                        repo.deleteManagedPhotoIfUnused(oldPhoto, activeRefs)
+                    }
+                }
+            )
         }
     }
 

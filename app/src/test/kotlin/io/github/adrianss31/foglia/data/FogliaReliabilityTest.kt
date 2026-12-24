@@ -1923,4 +1923,79 @@ class FogliaReliabilityTest {
         assertFalse(results[1].reason.contains("ingrediente in frigo"))
         assertTrue(results[1].reason.contains("Nel titolo"))
     }
+
+    // --- Issue #121: Backup JSON semantic validation & per-recipe error isolation ---
+
+    @Test
+    fun parseValidatedBackupDetailed_isolatesBadRecipesAndValidatesSemanticRanges() {
+        val raw = """
+            {
+              "app": "Foglia",
+              "version": 3,
+              "recipes": [
+                {
+                  "id": "good-1",
+                  "title": "Pasta Buona",
+                  "category": "Primi",
+                  "timeMin": 15,
+                  "baseServings": 2,
+                  "ingredients": [{"amount": 200.0, "unit": "g", "name": "Pasta"}],
+                  "steps": [{"text": "Cuoci.", "durationSec": 540, "ingIndices": [0, 99], "ingFractions": {"0": 1.0, "99": 0.5}}]
+                },
+                {
+                  "id": "bad-neg",
+                  "title": "Ricetta Negativa",
+                  "timeMin": -5,
+                  "baseServings": 2,
+                  "ingredients": [{"amount": -200.0, "unit": "g", "name": "Farina"}],
+                  "steps": [{"text": "Cuoci.", "durationSec": -600}]
+                },
+                {
+                  "id": "bad-nan",
+                  "title": "Ricetta Overflow",
+                  "timeMin": 20,
+                  "baseServings": 2,
+                  "ingredients": [{"amount": 1e999, "unit": "g", "name": "Sale"}],
+                  "steps": [{"text": "Cuoci."}]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = AtomicJsonStorage.parseValidatedBackupDetailed(raw, json)
+        assertNotNull(parsed)
+        assertEquals(listOf("good-1"), parsed!!.validRecipes.map { it.id })
+        assertEquals(2, parsed.invalidReasons.size)
+        // Out-of-bounds ingIndices & ingFractions sanitized cleanly on good recipe
+        assertEquals(listOf(0), parsed.validRecipes[0].steps[0].ingIndices)
+        assertEquals(mapOf(0 to 1.0), parsed.validRecipes[0].steps[0].ingFractions)
+    }
+
+    // --- Issue #122: AppHub restore removes stale managed files absent from ZIP ---
+
+    @Test
+    fun restoreZipAtomically_removesStaleManagedFilesAndBakAbsentFromArchive() {
+        val dataRoot = tempFolder.newFolder("apphub_replace_test")
+        val filesDir = File(dataRoot, "files").apply { mkdirs() }
+        val liveRecipes = File(filesDir, "foglia_recipes.json").apply { writeText("FUTURE_RECIPES") }
+        val liveRecipesBak = File(filesDir, "foglia_recipes.json.bak").apply { writeText("FUTURE_BAK") }
+        val liveShopping = File(filesDir, "foglia_shopping.json").apply { writeText("FUTURE_SHOPPING") }
+        val livePrefs = File(filesDir, "foglia_prefs.json").apply { writeText("FUTURE_PREFS") }
+        val allowed = setOf("files", "databases", "shared_prefs")
+
+        // Older archive containing ONLY files/foglia_recipes.json
+        val oldZip = File(tempFolder.root, "older_backup.zip")
+        ZipOutputStream(FileOutputStream(oldZip)).use { zos ->
+            zos.putNextEntry(ZipEntry("files/foglia_recipes.json"))
+            zos.write("OLD_RECIPES".toByteArray())
+            zos.closeEntry()
+        }
+
+        val count = AppHubBackupProvider.restoreZipAtomically(oldZip, dataRoot, allowed)
+        assertEquals(1, count)
+        assertEquals("OLD_RECIPES", liveRecipes.readText())
+        assertFalse(liveRecipesBak.exists())
+        assertFalse(liveShopping.exists())
+        assertFalse(livePrefs.exists())
+    }
 }

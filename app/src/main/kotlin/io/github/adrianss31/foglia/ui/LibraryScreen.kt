@@ -17,10 +17,14 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -95,6 +99,8 @@ fun LibraryScreen(
     sortOrder: LibrarySortOrder,
     repeatTimerAlert: Boolean = true,
     storageError: String? = null,
+    listState: LazyListState = rememberLazyListState(),
+    gridState: LazyGridState = rememberLazyGridState(),
     contentPadding: PaddingValues,
     onToggleTheme: () -> Unit,
     onToggleRepeatTimerAlert: () -> Unit = {},
@@ -138,6 +144,16 @@ fun LibraryScreen(
 
     val effectiveFilter = if (selectedFilter in ALL_CATEGORIES && selectedFilter !in visibleCategories) "all" else selectedFilter
     val effectiveTag = selectedTag?.takeIf { tag -> availableTags.any { it.first == tag } }
+
+    var filtersInitialized by remember { mutableStateOf(false) }
+    LaunchedEffect(searchQuery, effectiveFilter, effectiveTag, onlyFavorites, sortOrder) {
+        if (!filtersInitialized) {
+            filtersInitialized = true
+        } else {
+            listState.scrollToItem(0)
+            gridState.scrollToItem(0)
+        }
+    }
 
     val hasActiveFilters = effectiveFilter != "all" || effectiveTag != null || searchQuery.isNotBlank()
 
@@ -528,6 +544,7 @@ fun LibraryScreen(
             }
         } else if (gridMode) {
             LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Adaptive(minSize = 160.dp),
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 92.dp),
@@ -544,6 +561,7 @@ fun LibraryScreen(
             }
         } else {
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 92.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)

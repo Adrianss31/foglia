@@ -15,6 +15,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -173,26 +178,92 @@ internal object AtomicJsonStorage {
         )
     }
 
+    private val lenientBackupJson = Json {
+        ignoreUnknownKeys = true
+        allowSpecialFloatingPointValues = true
+    }
+
+    private fun validateAndSanitizeBackupRecipe(
+        r: Recipe,
+        idx: Int,
+        seenIds: MutableSet<String>
+    ): Pair<Recipe?, String?> {
+        val label = r.title.trim().ifEmpty { "Ricetta #${idx + 1}" }
+        if (r.id.isBlank()) return null to "$label (ID mancante)"
+        if (r.title.isBlank()) return null to "$label (titolo vuoto)"
+        if (r.baseServings !in 1..MAX_SERVINGS) return null to "$label (porzioni non valide: ${r.baseServings})"
+        if (r.timeMin !in 1..1440) return null to "$label (tempo non valido: ${r.timeMin} min)"
+        if (r.cookedCount < 0) return null to "$label (conteggio cotture non valido)"
+        if (!seenIds.add(r.id)) return null to "$label (ID duplicato: ${r.id})"
+
+        for (ing in r.ingredients) {
+            val amt = ing.amount
+            val maxAmt = ing.maxAmount
+            if (amt != null && (!amt.isFinite() || amt < 0.0 || amt > 100_000.0)) {
+                return null to "$label (quantità ingrediente non valida: ${ing.name})"
+            }
+            if (maxAmt != null && (!maxAmt.isFinite() || maxAmt < 0.0 || maxAmt > 100_000.0)) {
+                return null to "$label (quantità massima non valida: ${ing.name})"
+            }
+            if (amt != null && maxAmt != null && maxAmt < amt) {
+                return null to "$label (intervallo quantità invertito: ${ing.name})"
+            }
+        }
+        for (st in r.steps) {
+            if (st.durationSec != null && st.durationSec !in 1..(86_400 * 7)) {
+                return null to "$label (durata timer non valida: ${st.durationSec}s)"
+            }
+            if (st.extraDurationsSec.any { it !in 1..(86_400 * 7) }) {
+                return null to "$label (durata timer aggiuntiva non valida)"
+            }
+        }
+
+        val sanitizedCategory = if (r.category in ALL_CATEGORIES) {
+            r.category
+        } else {
+            normalizeCategoryOrNull(r.category) ?: "Primi"
+        }
+        val sanitizedSteps = r.steps.map { st ->
+            st.copy(
+                ingIndices = st.ingIndices.filter { it in r.ingredients.indices }.distinct(),
+                ingFractions = st.ingFractions.filter { (k, v) ->
+                    k in r.ingredients.indices && v.isFinite() && v > 0.0 && v <= 1.0
+                }
+            )
+        }
+        val sanitized = r.copy(
+            category = sanitizedCategory,
+            steps = sanitizedSteps,
+            createdAt = r.createdAt.coerceAtLeast(0L),
+            lastCookedAt = r.lastCookedAt?.takeIf { it >= 0L }
+        )
+        return sanitized to null
+    }
+
     fun parseValidatedBackupDetailed(raw: String, json: Json): ValidatedBackupParseResult? {
         return runCatching {
-            val backup = json.decodeFromString<FogliaBackup>(raw)
-            if (!backup.app.equals(FogliaBackup.APP_NAME, ignoreCase = true)) {
+            val root = lenientBackupJson.parseToJsonElement(raw) as? JsonObject ?: return null
+            val appName = root["app"]?.jsonPrimitive?.content ?: return null
+            if (!appName.equals(FogliaBackup.APP_NAME, ignoreCase = true)) {
                 return null
             }
-            if (backup.version !in 1..FogliaBackup.CURRENT_VERSION) {
+            val version = root["version"]?.jsonPrimitive?.intOrNull ?: return null
+            if (version !in 1..FogliaBackup.CURRENT_VERSION) {
                 return null
             }
+            val recipesArray = root["recipes"] as? JsonArray ?: return null
+
             val valid = mutableListOf<Recipe>()
             val invalidReasons = mutableListOf<String>()
             val seenIds = HashSet<String>()
-            backup.recipes.forEachIndexed { idx, r ->
-                val label = r.title.trim().ifEmpty { "Ricetta #${idx + 1}" }
-                when {
-                    r.id.isBlank() -> invalidReasons += "$label (ID mancante)"
-                    r.title.isBlank() -> invalidReasons += "$label (titolo vuoto)"
-                    r.baseServings <= 0 -> invalidReasons += "$label (porzioni non valide: ${r.baseServings})"
-                    !seenIds.add(r.id) -> invalidReasons += "$label (ID duplicato: ${r.id})"
-                    else -> valid += r
+            recipesArray.forEachIndexed { idx, elem ->
+                val decoded = runCatching { lenientBackupJson.decodeFromJsonElement<Recipe>(elem) }.getOrNull()
+                if (decoded == null) {
+                    invalidReasons += "Ricetta #${idx + 1} (struttura o valori non validi)"
+                } else {
+                    val (sanitized, reason) = validateAndSanitizeBackupRecipe(decoded, idx, seenIds)
+                    if (sanitized != null) valid += sanitized
+                    else if (reason != null) invalidReasons += reason
                 }
             }
             ValidatedBackupParseResult(validRecipes = valid, invalidReasons = invalidReasons)

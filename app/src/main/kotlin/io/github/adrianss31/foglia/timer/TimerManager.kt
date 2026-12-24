@@ -292,9 +292,9 @@ object TimerManager {
         val intent = Intent(appCtx, TimerService::class.java).apply {
             action = TimerService.ACTION_SYNC
         }
-        val hasRunning = _timers.value.any { it.running && !it.finished }
+        val hasUnfinished = _timers.value.any { !it.finished }
         runCatching {
-            if (hasRunning) {
+            if (hasUnfinished) {
                 ContextCompat.startForegroundService(appCtx, intent)
             } else {
                 appCtx.startService(intent)

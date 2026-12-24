@@ -1,8 +1,10 @@
 package io.github.adrianss31.foglia.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -92,6 +94,7 @@ fun RecipeDetailScreen(
     currentServings: Int,
     checkedIndices: Set<Int>,
     savedCookStep: Int = 0,
+    scrollState: ScrollState = rememberScrollState(),
     onBack: () -> Unit,
     onToggleFavorite: () -> Unit,
     onOpenEdit: () -> Unit,
@@ -247,7 +250,7 @@ fun RecipeDetailScreen(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scrollState)
                     .padding(horizontal = 20.dp)
             ) {
                 // Hero Photo Slot or Quiet Add Photo Bar
@@ -270,34 +273,37 @@ fun RecipeDetailScreen(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .padding(10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Surface(
                                 onClick = onRemovePhoto,
                                 color = Color(0xCC16241B),
                                 contentColor = Color(0xFFF8FAF5),
-                                shape = CircleShape
+                                shape = CircleShape,
+                                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Rimuovi foto", modifier = Modifier.size(15.dp))
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Rimuovi foto",
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                 }
                             }
                             Surface(
                                 onClick = onPickPhoto,
                                 color = Color(0xCC16241B),
                                 contentColor = Color(0xFFF8FAF5),
-                                shape = CircleShape
+                                shape = CircleShape,
+                                modifier = Modifier.sizeIn(minHeight = 48.dp)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Icon(Icons.Rounded.PhotoCamera, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Icon(Icons.Rounded.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Text("Cambia foto", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 }
                             }

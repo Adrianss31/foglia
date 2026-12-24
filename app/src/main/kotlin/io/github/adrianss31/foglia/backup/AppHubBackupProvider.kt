@@ -482,6 +482,17 @@ class AppHubBackupProvider : ContentProvider() {
                         }
                         moveFile(stagedFile, target)
                     }
+
+                    // Remove stale managed Foglia files absent from the archive (with rollback protection)
+                    for (managedRelPath in MANAGED_LIVE_FILES) {
+                        if (managedRelPath in seenEntries) continue
+                        val staleLive = resolveSafeTargetStatic(dataRoot, managedRelPath)
+                        if (staleLive.exists()) {
+                            val bak = resolveSafeTargetStatic(backupDir, managedRelPath)
+                            moveFile(staleLive, bak)
+                            backedUpOriginals += staleLive to bak
+                        }
+                    }
                 } catch (swapError: Throwable) {
                     createdLiveFiles.forEach { runCatching { it.delete() } }
                     backedUpOriginals.asReversed().forEach { (liveTarget, bakCopy) ->
@@ -500,6 +511,20 @@ class AppHubBackupProvider : ContentProvider() {
             }
         }
 
+        private val MANAGED_LIVE_FILES = listOf(
+            "files/foglia_recipes.json",
+            "files/foglia_recipes.json.bak",
+            "files/foglia_recipes.json.tmp",
+            "files/foglia_prefs.json",
+            "files/foglia_prefs.json.bak",
+            "files/foglia_prefs.json.tmp",
+            "files/foglia_shopping.json",
+            "files/foglia_shopping.json.bak",
+            "files/foglia_shopping.json.tmp",
+            "files/foglia_timers.json",
+            "files/foglia_timers.json.bak",
+            "files/foglia_timers.json.tmp"
+        )
         private const val PROTOCOL_VERSION = 1
         private const val PATH_EXPORT = "export"
         private const val PATH_IMPORT = "import"

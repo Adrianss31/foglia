@@ -27,6 +27,9 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Book
@@ -141,15 +144,23 @@ fun FogliaApp(
     var showAddToShoppingSheet by rememberSaveable { mutableStateOf(false) }
     var showTonightSheet by rememberSaveable { mutableStateOf(false) }
 
+    // Hoisted scroll states so positions survive navigation between screens & tabs (#119)
+    val libraryListState = rememberLazyListState()
+    val libraryGridState = rememberLazyGridState()
+    val shoppingListState = rememberLazyListState()
+    val detailScrollPositions = remember { mutableMapOf<String, Int>() }
+
     // Keep MainActivity volume-key hook synced with Cook Mode state & clear cook notification on exit
     DisposableEffect(currentScreen) {
         viewModel.isCookModeActive = (currentScreen == AppScreen.COOK)
         if (currentScreen != AppScreen.COOK) {
+            viewModel.isTtsSpeaking = false
             CookSessionNotification.cancel(context)
         }
         onDispose {
             if (currentScreen == AppScreen.COOK) {
                 viewModel.isCookModeActive = false
+                viewModel.isTtsSpeaking = false
             }
         }
     }
@@ -480,6 +491,8 @@ fun FogliaApp(
                         sortOrder = sortOrder,
                         repeatTimerAlert = repeatTimerAlert,
                         storageError = storageError,
+                        listState = libraryListState,
+                        gridState = libraryGridState,
                         contentPadding = innerPadding,
                         onToggleTheme = { viewModel.toggleDarkTheme(isDark) },
                         onToggleRepeatTimerAlert = viewModel::toggleRepeatExpiredTimerAlert,
@@ -506,6 +519,7 @@ fun FogliaApp(
                     AppScreen.SHOPPING -> ShoppingListScreen(
                         items = shoppingItems,
                         aisleOverrides = shoppingAisleOverrides,
+                        listState = shoppingListState,
                         contentPadding = innerPadding,
                         onAddManualItem = viewModel::addManualShoppingItem,
                         onUpdateItem = viewModel::updateShoppingItem,
@@ -541,12 +555,19 @@ fun FogliaApp(
                     )
 
                     AppScreen.DETAIL -> if (activeRecipe != null) {
+                        val detailScrollState = rememberScrollState(
+                            initial = detailScrollPositions[activeRecipe.id] ?: 0
+                        )
+                        LaunchedEffect(activeRecipe.id, detailScrollState.value) {
+                            detailScrollPositions[activeRecipe.id] = detailScrollState.value
+                        }
                         RecipeDetailScreen(
                             recipe = activeRecipe,
                             isDark = isDark,
                             currentServings = servingsMap[activeRecipe.id] ?: activeRecipe.baseServings,
                             checkedIndices = checkedMap[activeRecipe.id] ?: emptySet(),
                             savedCookStep = cookStepMap[activeRecipe.id] ?: 0,
+                            scrollState = detailScrollState,
                             onBack = { returnToLibrary() },
                             onToggleFavorite = { viewModel.toggleFavorite(activeRecipe.id) },
                             onOpenEdit = { showEditSheet = true },
@@ -597,6 +618,9 @@ fun FogliaApp(
                             onStepChanged = { stepIdx ->
                                 cookInitialStep = stepIdx
                                 viewModel.updateCookStep(activeRecipe.id, stepIdx)
+                            },
+                            onSpeakingChanged = { speaking ->
+                                viewModel.isTtsSpeaking = speaking
                             },
                             onClose = {
                                 CookSessionNotification.cancel(context)

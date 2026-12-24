@@ -19,7 +19,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -87,6 +89,7 @@ import io.github.adrianss31.foglia.data.resolveShoppingAisle
 fun ShoppingListScreen(
     items: List<ShoppingItem>,
     aisleOverrides: Map<String, ShoppingAisle> = emptyMap(),
+    listState: LazyListState = rememberLazyListState(),
     contentPadding: PaddingValues,
     onAddManualItem: (String) -> Unit,
     onUpdateItem: (String, String) -> Unit = { _, _ -> },
@@ -278,6 +281,7 @@ fun ShoppingListScreen(
         }
 
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
