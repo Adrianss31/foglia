@@ -952,13 +952,14 @@ fun QuickEditSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun CookIngredientsSheet(
     recipe: Recipe,
     currentServings: Int,
     checkedIndices: Set<Int>,
     onAdjustServings: (Int) -> Unit,
+    onSetServings: (Int) -> Unit = { target -> onAdjustServings(target - currentServings) },
     onToggleIngredient: (Int) -> Unit,
     onResetProgress: () -> Unit,
     onDismiss: () -> Unit
@@ -966,6 +967,36 @@ fun CookIngredientsSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val factor = currentServings.toDouble() / recipe.baseServings.coerceAtLeast(1)
     val hasProgress = currentServings != recipe.baseServings || checkedIndices.isNotEmpty()
+    var showServingsPicker by remember { mutableStateOf(false) }
+
+    if (showServingsPicker) {
+        AlertDialog(
+            onDismissRequest = { showServingsPicker = false },
+            title = { Text("Scegli porzioni") },
+            text = {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    (1..MAX_SERVINGS).forEach { count ->
+                        FilterChip(
+                            selected = count == currentServings,
+                            onClick = {
+                                onSetServings(count)
+                                showServingsPicker = false
+                            },
+                            label = { Text("$count") }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showServingsPicker = false }) {
+                    Text("Chiudi")
+                }
+            }
+        )
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1000,15 +1031,26 @@ fun CookIngredientsSheet(
                         .background(MaterialTheme.colorScheme.surfaceContainer)
                         .padding(3.dp)
                 ) {
-                    IconButton(onClick = { onAdjustServings(-1) }, modifier = Modifier.size(36.dp)) {
+                    IconButton(
+                        onClick = { onAdjustServings(-1) },
+                        enabled = currentServings > 1,
+                        modifier = Modifier.size(36.dp)
+                    ) {
                         Icon(Icons.Rounded.Remove, contentDescription = "Riduci porzioni")
                     }
                     Text(
                         "$currentServings porz.",
                         style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.padding(horizontal = 8.dp)
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { showServingsPicker = true }
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
                     )
-                    IconButton(onClick = { onAdjustServings(1) }, modifier = Modifier.size(36.dp)) {
+                    IconButton(
+                        onClick = { onAdjustServings(1) },
+                        enabled = currentServings < MAX_SERVINGS,
+                        modifier = Modifier.size(36.dp)
+                    ) {
                         Icon(Icons.Rounded.Add, contentDescription = "Aumenta porzioni")
                     }
                 }

@@ -5,11 +5,13 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.adrianss31.foglia.data.ActiveTimer
+import io.github.adrianss31.foglia.data.AtomicJsonStorage
 import io.github.adrianss31.foglia.data.BackupImportMode
 import io.github.adrianss31.foglia.data.FogliaRepository
 import io.github.adrianss31.foglia.data.FogliaUserPrefs
 import io.github.adrianss31.foglia.data.INITIAL_RECIPES
 import io.github.adrianss31.foglia.data.LibrarySortOrder
+import io.github.adrianss31.foglia.data.MAX_SERVINGS
 import io.github.adrianss31.foglia.data.Recipe
 import io.github.adrianss31.foglia.data.ShoppingAisle
 import io.github.adrianss31.foglia.data.ShoppingItem
@@ -30,6 +32,7 @@ import io.github.adrianss31.foglia.data.undoBackupImportSurgically
 import io.github.adrianss31.foglia.data.updateShoppingItemInList
 import io.github.adrianss31.foglia.data.updatedServingsAfterRecipeEdit
 import io.github.adrianss31.foglia.timer.TimerManager
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -40,6 +43,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
 
 data class SnackbarEvent(
@@ -47,8 +51,38 @@ data class SnackbarEvent(
     val message: String,
     val actionLabel: String? = null,
     val onAction: (() -> Unit)? = null,
-    val onDismissed: (() -> Unit)? = null
+    val onDismissed: (() -> Unit)? = null,
+    val urgent: Boolean = false
 )
+
+internal fun enqueueSnackbarEvent(
+    queue: List<SnackbarEvent>,
+    event: SnackbarEvent,
+    maxQueueSize: Int = 3
+): List<SnackbarEvent> {
+    if (queue.isEmpty()) return listOf(event)
+    val last = queue.last()
+    if (last.message == event.message && last.actionLabel == event.actionLabel) {
+        return queue
+    }
+    val head = queue.first()
+    val pending = queue.drop(1).toMutableList()
+    if (event.urgent) {
+        // Urgent alerts jump ahead of queued informational messages while preserving any active/queued Undo
+        pending.removeAll { !it.urgent && it.actionLabel == null }
+        pending.add(0, event)
+    } else {
+        pending.add(event)
+    }
+    while (1 + pending.size > maxQueueSize && pending.isNotEmpty()) {
+        val dropIdx = pending.indexOfFirst { !it.urgent && it.actionLabel == null }
+            .takeIf { it >= 0 }
+            ?: pending.indexOfFirst { !it.urgent }.takeIf { it >= 0 }
+            ?: 0
+        pending.removeAt(dropIdx)
+    }
+    return listOf(head) + pending
+}
 
 data class PendingBackupImport(
     val recipes: List<Recipe>,
@@ -175,7 +209,7 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         }
         viewModelScope.launch {
             TimerManager.expiredEvents.collect { finished ->
-                showSnackbar("Timer scaduto: ${finished.label}")
+                showSnackbar("Timer scaduto: ${finished.label}", urgent = true)
             }
         }
     }
@@ -247,15 +281,17 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         msg: String,
         actionLabel: String? = null,
         onAction: (() -> Unit)? = null,
-        onDismissed: (() -> Unit)? = null
+        onDismissed: (() -> Unit)? = null,
+        urgent: Boolean = false
     ) {
         val event = SnackbarEvent(
             message = msg,
             actionLabel = actionLabel,
             onAction = onAction,
-            onDismissed = onDismissed
+            onDismissed = onDismissed,
+            urgent = urgent
         )
-        _snackbarQueue.update { it + event }
+        _snackbarQueue.update { enqueueSnackbarEvent(it, event) }
     }
 
     fun consumeSnackbar(id: Long) {
@@ -558,6 +594,12 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         persistPrefs()
     }
 
+    fun setServings(recipe: Recipe, targetServings: Int) {
+        val next = targetServings.coerceIn(1, MAX_SERVINGS)
+        _servingsMap.update { it + (recipe.id to next) }
+        persistPrefs()
+    }
+
     fun toggleIngredientChecked(recipeId: String, index: Int) {
         _checkedIngs.update { map ->
             val current = map[recipeId] ?: emptySet()
@@ -767,6 +809,42 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun exportBackupJson(): String = repo.exportBackupJson(_recipes.value)
+
+    fun exportBackupToUri(uri: Uri) {
+        val snapshot = _recipes.value
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val payload = repo.exportBackupJson(snapshot).toByteArray(Charsets.UTF_8)
+                val out = appCtx.contentResolver.openOutputStream(uri)
+                    ?: throw IOException("Impossibile aprire il file di destinazione")
+                out.use { stream ->
+                    stream.write(payload)
+                    stream.flush()
+                }
+                showSnackbar("Backup salvato (${snapshot.size} ricette)")
+            }.onFailure {
+                showSnackbar("Errore nel salvataggio backup", urgent = true)
+            }
+        }
+    }
+
+    fun importBackupFromUri(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val input = appCtx.contentResolver.openInputStream(uri)
+                    ?: throw IOException("Impossibile aprire il file selezionato")
+                val raw = input.use { AtomicJsonStorage.readStreamWithSizeLimit(it) }
+                if (raw.isBlank()) {
+                    showSnackbar("File vuoto o non valido", urgent = true)
+                    return@launch
+                }
+                prepareBackupImport(raw)
+            }.onFailure { err ->
+                val detail = err.message?.takeIf { it.contains("File troppo grande") }
+                showSnackbar(detail ?: "Impossibile leggere il file", urgent = true)
+            }
+        }
+    }
 
     fun prepareBackupImport(raw: String) {
         val parsed = repo.parseBackupJsonDetailed(raw)

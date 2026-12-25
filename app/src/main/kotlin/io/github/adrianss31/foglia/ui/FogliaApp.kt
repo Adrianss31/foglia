@@ -188,10 +188,13 @@ fun FogliaApp(
         viewModel.startTimer(seconds, label, recipeId, stepIndex, stepTimerIndex)
     }
 
-    fun launchPlainTextShare(text: String, chooserTitle: String) {
+    fun launchPlainTextShare(text: String, chooserTitle: String, subject: String? = null) {
         val sendIntent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, text)
+            if (!subject.isNullOrBlank()) {
+                putExtra(Intent.EXTRA_SUBJECT, subject)
+            }
         }
         context.startActivity(Intent.createChooser(sendIntent, chooserTitle))
     }
@@ -281,17 +284,7 @@ fun FogliaApp(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                val out = context.contentResolver.openOutputStream(uri)
-                    ?: throw IOException("Impossibile aprire il file di destinazione")
-                out.use { stream ->
-                    stream.write(viewModel.exportBackupJson().toByteArray(Charsets.UTF_8))
-                    stream.flush()
-                }
-                viewModel.showSnackbar("Backup salvato (${recipes.size} ricette)")
-            }.onFailure {
-                viewModel.showSnackbar("Errore nel salvataggio backup")
-            }
+            viewModel.exportBackupToUri(uri)
         }
     }
 
@@ -299,18 +292,7 @@ fun FogliaApp(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                val input = context.contentResolver.openInputStream(uri)
-                    ?: throw IOException("Impossibile aprire il file selezionato")
-                val raw = input.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                if (raw.isBlank()) {
-                    viewModel.showSnackbar("File vuoto o non valido")
-                } else {
-                    viewModel.prepareBackupImport(raw)
-                }
-            }.onFailure {
-                viewModel.showSnackbar("Impossibile leggere il file")
-            }
+            viewModel.importBackupFromUri(uri)
         }
     }
 
@@ -531,7 +513,7 @@ fun FogliaApp(
                         onShareList = {
                             val text = formatShoppingListText(shoppingItems, shoppingAisleOverrides)
                             if (text.isNotBlank()) {
-                                launchPlainTextShare(text, "Condividi lista della spesa")
+                                launchPlainTextShare(text, "Condividi lista della spesa", subject = "Lista della spesa — Foglia")
                             }
                         }
                     )
@@ -593,6 +575,7 @@ fun FogliaApp(
                             onEditRecipeNote = { setNoteTarget(NoteTarget.RecipeNote) },
                             onEditStepNote = { idx -> setNoteTarget(NoteTarget.StepNote(idx)) },
                             onAdjustServings = { delta -> viewModel.adjustServings(activeRecipe, delta) },
+                            onSetServings = { count -> viewModel.setServings(activeRecipe, count) },
                             onToggleIngredient = { idx -> viewModel.toggleIngredientChecked(activeRecipe.id, idx) },
                             onStartTimer = { sec, label, stepIdx, timerSubIdx ->
                                 ensureNotificationPermissionAndStartTimer(sec, label, activeRecipe.id, stepIdx, timerSubIdx)
@@ -733,6 +716,7 @@ fun FogliaApp(
             currentServings = servingsMap[activeRecipe.id] ?: activeRecipe.baseServings,
             checkedIndices = checkedMap[activeRecipe.id] ?: emptySet(),
             onAdjustServings = { delta -> viewModel.adjustServings(activeRecipe, delta) },
+            onSetServings = { count -> viewModel.setServings(activeRecipe, count) },
             onToggleIngredient = { idx -> viewModel.toggleIngredientChecked(activeRecipe.id, idx) },
             onResetProgress = { viewModel.resetRecipeProgress(activeRecipe.id) },
             onDismiss = { showCookIngsSheet = false }
@@ -746,7 +730,7 @@ fun FogliaApp(
             onDismiss = { showShareSheet = false },
             onShareText = { md ->
                 showShareSheet = false
-                launchPlainTextShare(md, "Condividi ${activeRecipe.title}")
+                launchPlainTextShare(md, "Condividi ${activeRecipe.title}", subject = activeRecipe.title)
             },
             onCopied = {
                 showShareSheet = false
@@ -761,7 +745,7 @@ fun FogliaApp(
             onDismiss = { showAiRefineSheet = false },
             onSharePrompt = { prompt ->
                 showAiRefineSheet = false
-                launchPlainTextShare(prompt, "Affina ${activeRecipe.title} con AI")
+                launchPlainTextShare(prompt, "Affina ${activeRecipe.title} con AI", subject = "Affina ${activeRecipe.title}")
             },
             onCopied = {
                 showAiRefineSheet = false

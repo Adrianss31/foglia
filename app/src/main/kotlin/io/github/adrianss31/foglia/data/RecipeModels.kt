@@ -1300,6 +1300,28 @@ internal fun normalizeCategoryOrNull(raw: String): String? {
 
 private val CODE_FENCE_LINE_REGEX = Regex("""^(?:```|~~~).*$""")
 private val H1_HEADING_REGEX = Regex("""^#\s+\S""")
+private val ING_SECTION_HEADER_REGEX = Regex(
+    """^(?:#{1,6}\s*)?\*{0,2}ingredienti(?:\s*\([^)]*\))?\s*:?\*{0,2}$""",
+    RegexOption.IGNORE_CASE
+)
+private val STEP_SECTION_HEADER_REGEX = Regex(
+    """^(?:#{1,6}\s*)?\*{0,2}(?:preparazione|procedimento|istruzioni|passaggi)(?:\s*\([^)]*\))?\s*:?\*{0,2}$""",
+    RegexOption.IGNORE_CASE
+)
+
+fun combineSharedSubjectAndBody(subject: String?, body: String): String {
+    val cleanBody = body.trim()
+    val cleanSubject = subject?.trim().orEmpty()
+    if (cleanSubject.isEmpty()) return cleanBody
+    if (cleanBody.isEmpty()) return cleanSubject
+    val firstLine = cleanBody.lines().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+    val normalizedFirst = normalizeForSearch(firstLine.replace(Regex("""^#+\s*"""), "").replace("**", ""))
+    val normalizedSubject = normalizeForSearch(cleanSubject.replace(Regex("""^#+\s*"""), "").replace("**", ""))
+    if (normalizedFirst == normalizedSubject || firstLine.startsWith("#")) {
+        return cleanBody
+    }
+    return "# $cleanSubject\n$cleanBody"
+}
 
 private fun preprocessLLMRawLines(raw: String): List<String> {
     val withoutFences = raw.lines()
@@ -1308,7 +1330,7 @@ private fun preprocessLLMRawLines(raw: String): List<String> {
     if (withoutFences.size < 3) return withoutFences
 
     val firstIngIdx = withoutFences.indexOfFirst {
-        Regex("""^#*\s*\*?\*?ingredienti""", RegexOption.IGNORE_CASE).containsMatchIn(it)
+        ING_SECTION_HEADER_REGEX.matches(it)
     }
     val searchLimit = if (firstIngIdx > 0) firstIngIdx else withoutFences.size
 
@@ -1375,12 +1397,12 @@ fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
             headerLines += line
             continue
         }
-        if (Regex("""^#*\s*\*?\*?ingredienti""").containsMatchIn(low)) {
+        if (ING_SECTION_HEADER_REGEX.matches(line)) {
             inRecipeNoteBlock = false
             mode = "ing"
             continue
         }
-        if (Regex("""^#*\s*\*?\*?(preparazione|procedimento|istruzioni|passaggi)""").containsMatchIn(low)) {
+        if (STEP_SECTION_HEADER_REGEX.matches(line)) {
             inRecipeNoteBlock = false
             mode = "step"
             continue

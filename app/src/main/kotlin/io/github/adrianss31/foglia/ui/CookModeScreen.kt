@@ -100,6 +100,7 @@ import io.github.adrianss31.foglia.data.Recipe
 import io.github.adrianss31.foglia.data.RecipeStep
 import io.github.adrianss31.foglia.data.detectStepIngredientFraction
 import io.github.adrianss31.foglia.data.isStepIngredientChecked
+import io.github.adrianss31.foglia.data.sortTimersByUrgency
 import io.github.adrianss31.foglia.timer.TimerManager
 import io.github.adrianss31.foglia.data.formatClock
 import io.github.adrianss31.foglia.data.formatDurationShort
@@ -1012,9 +1013,10 @@ fun CookTimersDock(
     onRemoveTimer: (String) -> Unit
 ) {
     val timers by timersFlow.collectAsState()
+    val sortedTimers = remember(timers) { sortTimersByUrgency(timers) }
     var expandedAll by remember { mutableStateOf(false) }
-    val visibleTimers = if (expandedAll) timers else timers.take(2)
-    val hiddenCount = (timers.size - 2).coerceAtLeast(0)
+    val visibleTimers = if (expandedAll) sortedTimers else sortedTimers.take(2)
+    val hiddenCount = (sortedTimers.size - 2).coerceAtLeast(0)
 
     Column(
         modifier = Modifier

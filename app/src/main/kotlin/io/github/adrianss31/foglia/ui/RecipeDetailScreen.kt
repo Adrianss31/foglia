@@ -47,15 +47,18 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -80,6 +83,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import io.github.adrianss31.foglia.data.MAX_SERVINGS
 import io.github.adrianss31.foglia.data.Recipe
 import io.github.adrianss31.foglia.data.formatDurationShort
 import io.github.adrianss31.foglia.data.formatIngredientQuantity
@@ -109,6 +113,7 @@ fun RecipeDetailScreen(
     onEditRecipeNote: () -> Unit,
     onEditStepNote: (Int) -> Unit,
     onAdjustServings: (Int) -> Unit,
+    onSetServings: (Int) -> Unit = { target -> onAdjustServings(target - currentServings) },
     onToggleIngredient: (Int) -> Unit,
     onStartTimer: (Int, String, Int, Int) -> Unit,
     onStartCookAtStep: (Int) -> Unit
@@ -117,6 +122,7 @@ fun RecipeDetailScreen(
     val factor = currentServings.toDouble() / recipe.baseServings.coerceAtLeast(1)
     var showOverflow by remember { mutableStateOf(false) }
     var showFullscreenPhoto by remember { mutableStateOf(false) }
+    var showServingsPicker by remember { mutableStateOf(false) }
     val lastCookedLabel = remember(recipe.lastCookedAt) { formatLastCookedDate(recipe.lastCookedAt) }
     val hasProgress = currentServings != recipe.baseServings || checkedIndices.isNotEmpty()
 
@@ -366,15 +372,26 @@ fun RecipeDetailScreen(
                             .background(MaterialTheme.colorScheme.surfaceContainer)
                             .padding(2.dp)
                     ) {
-                        IconButton(onClick = { onAdjustServings(-1) }, modifier = Modifier.size(36.dp)) {
+                        IconButton(
+                            onClick = { onAdjustServings(-1) },
+                            enabled = currentServings > 1,
+                            modifier = Modifier.size(36.dp)
+                        ) {
                             Icon(Icons.Rounded.Remove, contentDescription = "Riduci porzioni")
                         }
                         Text(
                             "$currentServings porz.",
                             style = MaterialTheme.typography.labelLarge,
-                            modifier = Modifier.padding(horizontal = 6.dp)
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { showServingsPicker = true }
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
                         )
-                        IconButton(onClick = { onAdjustServings(1) }, modifier = Modifier.size(36.dp)) {
+                        IconButton(
+                            onClick = { onAdjustServings(1) },
+                            enabled = currentServings < MAX_SERVINGS,
+                            modifier = Modifier.size(36.dp)
+                        ) {
                             Icon(Icons.Rounded.Add, contentDescription = "Aumenta porzioni")
                         }
                     }
@@ -718,5 +735,34 @@ fun RecipeDetailScreen(
                 }
             }
         }
+    }
+
+    if (showServingsPicker) {
+        AlertDialog(
+            onDismissRequest = { showServingsPicker = false },
+            title = { Text("Scegli porzioni") },
+            text = {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    (1..MAX_SERVINGS).forEach { count ->
+                        FilterChip(
+                            selected = count == currentServings,
+                            onClick = {
+                                onSetServings(count)
+                                showServingsPicker = false
+                            },
+                            label = { Text("$count") }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showServingsPicker = false }) {
+                    Text("Chiudi")
+                }
+            }
+        )
     }
 }

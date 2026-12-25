@@ -20,9 +20,11 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.locks.ReentrantLock
@@ -176,6 +178,26 @@ internal object AtomicJsonStorage {
             recoveredFromBackup = false,
             loadError = "Il file della libreria ricette risulta danneggiato. Ripristina un backup JSON oppure ricarica le ricette di esempio."
         )
+    }
+
+    const val MAX_BACKUP_BYTES: Long = 10L * 1024L * 1024L // 10 MB
+
+    @Throws(IOException::class)
+    fun readStreamWithSizeLimit(input: InputStream, maxBytes: Long = MAX_BACKUP_BYTES): String {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0L
+        while (true) {
+            val read = input.read(buf)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) {
+                val mb = (maxBytes / (1024L * 1024L)).coerceAtLeast(1L)
+                throw IOException("File troppo grande (limite massimo $mb MB)")
+            }
+            out.write(buf, 0, read)
+        }
+        return out.toString(Charsets.UTF_8.name())
     }
 
     private val lenientBackupJson = Json {

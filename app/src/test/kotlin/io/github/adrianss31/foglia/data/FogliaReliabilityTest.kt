@@ -3,7 +3,10 @@ package io.github.adrianss31.foglia.data
 import io.github.adrianss31.foglia.backup.AppHubBackupProvider
 import io.github.adrianss31.foglia.timer.TimerManager
 import io.github.adrianss31.foglia.timer.TimerService
+import io.github.adrianss31.foglia.ui.SnackbarEvent
+import io.github.adrianss31.foglia.ui.enqueueSnackbarEvent
 import io.github.adrianss31.foglia.ui.theme.categoryColor
+import java.io.ByteArrayInputStream
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -1997,5 +2000,87 @@ class FogliaReliabilityTest {
         assertFalse(liveRecipesBak.exists())
         assertFalse(liveShopping.exists())
         assertFalse(livePrefs.exists())
+    }
+
+    // --- Issue #124: combineSharedSubjectAndBody handles EXTRA_SUBJECT cleanly ---
+
+    @Test
+    fun combineSharedSubjectAndBody_prependsSubjectOnlyWhenMissingFromBody() {
+        val bodyNoTitle = "Porzioni: 2\n## Ingredienti\n- 200 g Pasta"
+        val combined = combineSharedSubjectAndBody("Pasta al Pesto", bodyNoTitle)
+        assertTrue(combined.startsWith("# Pasta al Pesto\n"))
+
+        // Subject identical to first line -> no duplication
+        val bodySameTitle = "Pasta al Pesto\nPorzioni: 2\n## Ingredienti\n- 200 g Pasta"
+        assertEquals(bodySameTitle, combineSharedSubjectAndBody("pasta al pesto", bodySameTitle))
+
+        // Body already has H1 -> keep body H1
+        val bodyWithH1 = "# Risotto al Limone\nPorzioni: 2"
+        assertEquals(bodyWithH1, combineSharedSubjectAndBody("Condiviso da Note", bodyWithH1))
+
+        // Null/blank subject -> body unchanged
+        assertEquals(bodyNoTitle, combineSharedSubjectAndBody(null, bodyNoTitle))
+    }
+
+    // --- Issue #126: Snackbar queue priority, deduplication, and size cap ---
+
+    @Test
+    fun enqueueSnackbarEvent_prioritizesUrgentDeduplicatesAndCapsQueue() {
+        val undo = SnackbarEvent(id = 1, message = "Ricetta eliminata", actionLabel = "Annulla")
+        val info1 = SnackbarEvent(id = 2, message = "Corsia aggiornata")
+        val info2 = SnackbarEvent(id = 3, message = "Nota salvata")
+
+        // Consecutive duplicate is ignored
+        val deduped = enqueueSnackbarEvent(listOf(undo, info1), SnackbarEvent(id = 9, message = "Corsia aggiornata"))
+        assertEquals(listOf(1L, 2L), deduped.map { it.id })
+
+        // Urgent timer alert jumps ahead of informational messages without dropping active Undo head
+        val urgent = SnackbarEvent(id = 4, message = "Timer scaduto: Pasta", urgent = true)
+        val afterUrgent = enqueueSnackbarEvent(listOf(undo, info1, info2), urgent)
+        assertEquals(listOf(1L, 4L), afterUrgent.map { it.id })
+
+        // Rapid burst of 10 messages is capped at maxQueueSize = 3
+        var q = emptyList<SnackbarEvent>()
+        for (i in 1..10) {
+            q = enqueueSnackbarEvent(q, SnackbarEvent(id = i.toLong(), message = "Msg $i"), maxQueueSize = 3)
+        }
+        assertEquals(3, q.size)
+    }
+
+    // --- Issue #127: Anchored Ingredienti/Preparazione headers don't eat step prose ---
+
+    @Test
+    fun parseLLMRecipeDetailed_doesNotTreatProseStartingWithPreparazioneOrIngredientiAsHeaders() {
+        val raw = """
+            # Pollo alla Cacciatora
+            Porzioni: 4 | Tempo: 45 min | Categoria: Secondi
+
+            ## Ingredienti
+            - 800 g Pollo
+            - 400 g Pomodori pelati
+
+            ## Preparazione
+            1. Rosola il pollo in padella con olio extravergine.
+            Preparazione della salsa: aggiungi i pomodori pelati e lascia sobbollire 25 minuti.
+            Passaggi finali: regola di sale, impiatta e servi caldo.
+        """.trimIndent()
+        val parsed = parseLLMRecipeDetailed(raw)
+        assertNotNull(parsed)
+        assertEquals(3, parsed!!.recipe.steps.size)
+        assertTrue(parsed.recipe.steps[1].text.startsWith("Preparazione della salsa:"))
+        assertTrue(parsed.recipe.steps[2].text.startsWith("Passaggi finali:"))
+    }
+
+    // --- Issue #128: Backup stream reader enforces size limit ---
+
+    @Test
+    fun readStreamWithSizeLimit_rejectsOversizedStreamAndReadsValidStream() {
+        val small = ByteArrayInputStream("{\"app\":\"Foglia\"}".toByteArray(Charsets.UTF_8))
+        assertEquals("{\"app\":\"Foglia\"}", AtomicJsonStorage.readStreamWithSizeLimit(small, maxBytes = 1024))
+
+        val oversized = ByteArrayInputStream(ByteArray(2048) { 'a'.code.toByte() })
+        val res = runCatching { AtomicJsonStorage.readStreamWithSizeLimit(oversized, maxBytes = 1024) }
+        assertTrue(res.isFailure)
+        assertTrue(res.exceptionOrNull()?.message?.contains("File troppo grande") == true)
     }
 }

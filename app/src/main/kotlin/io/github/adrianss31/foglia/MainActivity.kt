@@ -10,6 +10,7 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import io.github.adrianss31.foglia.data.combineSharedSubjectAndBody
 import io.github.adrianss31.foglia.ui.FogliaApp
 import io.github.adrianss31.foglia.ui.FogliaViewModel
 import io.github.adrianss31.foglia.ui.theme.FogliaTheme
@@ -64,8 +65,9 @@ class MainActivity : ComponentActivity() {
             Intent.ACTION_SEND -> {
                 if (intent.type == "text/plain") {
                     val shared = intent.getStringExtra(Intent.EXTRA_TEXT)
+                    val subject = intent.getStringExtra(Intent.EXTRA_SUBJECT)
                     if (!shared.isNullOrBlank()) {
-                        viewModel.onSharedTextReceived(shared)
+                        viewModel.onSharedTextReceived(combineSharedSubjectAndBody(subject, shared))
                     }
                 }
             }
