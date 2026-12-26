@@ -31,7 +31,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.automirrored.rounded.ViewList
+import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
@@ -112,21 +114,29 @@ fun LibraryScreen(
     onOpenImportAi: () -> Unit,
     onOpenTonight: () -> Unit,
     onOpenTimers: () -> Unit,
+    onToggleArchive: (String) -> Unit = {},
     onOpenRecipe: (String) -> Unit
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedFilter by rememberSaveable { mutableStateOf("all") }
     var selectedTag by rememberSaveable { mutableStateOf<String?>(null) }
+    var showArchived by rememberSaveable { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
 
-    val availableTags = remember(recipes) {
-        collectNormalizedLibraryTags(recipes)
+    val viewingArchive = showArchived && !onlyFavorites
+    val archivedCount = remember(recipes) { recipes.count { it.archived } }
+    val scopedRecipes = remember(recipes, viewingArchive) {
+        if (viewingArchive) recipes.filter { it.archived } else recipes.filter { !it.archived }
     }
 
-    val visibleCategories = remember(recipes) {
+    val availableTags = remember(scopedRecipes) {
+        collectNormalizedLibraryTags(scopedRecipes)
+    }
+
+    val visibleCategories = remember(scopedRecipes) {
         val core = listOf("Primi", "Secondi", "Dolci")
-        val usedExtra = recipes.map { it.category }.distinct().filter { it !in core && it in ALL_CATEGORIES }
+        val usedExtra = scopedRecipes.map { it.category }.distinct().filter { it !in core && it in ALL_CATEGORIES }
         core + usedExtra
     }
 
@@ -157,8 +167,8 @@ fun LibraryScreen(
 
     val hasActiveFilters = effectiveFilter != "all" || effectiveTag != null || searchQuery.isNotBlank()
 
-    val filtered = remember(recipes, searchQuery, effectiveFilter, effectiveTag, onlyFavorites, sortOrder) {
-        val base = recipes.filter { r ->
+    val filtered = remember(scopedRecipes, searchQuery, effectiveFilter, effectiveTag, onlyFavorites, sortOrder) {
+        val base = scopedRecipes.filter { r ->
             if (onlyFavorites && !r.favorite) return@filter false
             if (effectiveFilter == "fast" && r.timeMin > 20) return@filter false
             if (effectiveFilter in ALL_CATEGORIES && r.category != effectiveFilter) return@filter false
@@ -199,7 +209,11 @@ fun LibraryScreen(
                     modifier = Modifier.size(26.dp)
                 )
                 Text(
-                    text = if (onlyFavorites) "Preferite" else "Foglia",
+                    text = when {
+                        onlyFavorites -> "Preferite"
+                        viewingArchive -> "Archivio"
+                        else -> "Foglia"
+                    },
                     style = MaterialTheme.typography.headlineMedium
                 )
             }
@@ -271,6 +285,21 @@ fun LibraryScreen(
                                 onToggleRepeatTimerAlert()
                             }
                         )
+                        if (!onlyFavorites && (archivedCount > 0 || showArchived)) {
+                            DropdownMenuItem(
+                                text = { Text(if (showArchived) "Torna alla libreria" else "Archivio ($archivedCount)") },
+                                leadingIcon = {
+                                    Icon(
+                                        if (showArchived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
+                                        contentDescription = null
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showArchived = !showArchived
+                                }
+                            )
+                        }
                         HorizontalDivider()
                         DropdownMenuItem(
                             text = { Text("Esporta backup JSON") },
@@ -516,6 +545,31 @@ fun LibraryScreen(
 
         ActiveTimerMiniBanner(timersFlow = timersFlow, onOpenTimers = onOpenTimers)
 
+        if (viewingArchive) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Ricette archiviate ($archivedCount)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    TextButton(onClick = { showArchived = false }) {
+                        Text("Torna alla libreria")
+                    }
+                }
+            }
+        }
+
         if (filtered.isEmpty()) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
@@ -567,11 +621,24 @@ fun LibraryScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(filtered, key = { it.id }) { recipe ->
-                    RecipeRowCard(
-                        recipe = recipe,
-                        isDark = isDark,
-                        onClick = { onOpenRecipe(recipe.id) }
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        RecipeRowCard(
+                            recipe = recipe,
+                            isDark = isDark,
+                            onClick = { onOpenRecipe(recipe.id) }
+                        )
+                        if (viewingArchive) {
+                            OutlinedButton(
+                                onClick = { onToggleArchive(recipe.id) },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Rounded.Unarchive, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Ripristina in libreria")
+                            }
+                        }
+                    }
                 }
             }
         }

@@ -492,6 +492,7 @@ fun FogliaApp(
                             activeTab = "timers"
                             currentScreen = AppScreen.TIMERS
                         },
+                        onToggleArchive = viewModel::toggleArchived,
                         onOpenRecipe = { id ->
                             currentRecipeId = id
                             currentScreen = AppScreen.DETAIL
@@ -562,8 +563,14 @@ fun FogliaApp(
                             onOpenAiRefine = { showAiRefineSheet = true },
                             onOpenAddToShopping = { showAddToShoppingSheet = true },
                             onMarkCooked = {
-                                viewModel.markRecipeCooked(activeRecipe.id)
-                                viewModel.showSnackbar("Segnata come cucinata oggi")
+                                viewModel.markRecipeCookedWithUndo(activeRecipe.id)
+                            },
+                            onToggleArchive = {
+                                val wasArchived = activeRecipe.archived
+                                viewModel.toggleArchived(activeRecipe.id)
+                                if (!wasArchived) {
+                                    returnToLibrary()
+                                }
                             },
                             onResetProgress = { viewModel.resetRecipeProgress(activeRecipe.id) },
                             onPickPhoto = {

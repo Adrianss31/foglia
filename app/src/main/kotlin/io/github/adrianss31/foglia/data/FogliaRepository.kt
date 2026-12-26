@@ -197,7 +197,42 @@ internal object AtomicJsonStorage {
             }
             out.write(buf, 0, read)
         }
-        return out.toString(Charsets.UTF_8.name())
+        val bytes = out.toByteArray()
+        return decodeTextDetectingBom(bytes)
+    }
+
+    @Throws(IOException::class)
+    internal fun decodeTextDetectingBom(bytes: ByteArray): String {
+        if (bytes.size >= 4) {
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            val b2 = bytes[2].toInt() and 0xFF
+            val b3 = bytes[3].toInt() and 0xFF
+            if ((b0 == 0x00 && b1 == 0x00 && b2 == 0xFE && b3 == 0xFF) ||
+                (b0 == 0xFF && b1 == 0xFE && b2 == 0x00 && b3 == 0x00)
+            ) {
+                throw IOException("Codifica file non supportata (UTF-32): salva il file in UTF-8")
+            }
+        }
+        if (bytes.size >= 3) {
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            val b2 = bytes[2].toInt() and 0xFF
+            if (b0 == 0xEF && b1 == 0xBB && b2 == 0xBF) {
+                return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+            }
+        }
+        if (bytes.size >= 2) {
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            if (b0 == 0xFF && b1 == 0xFE) {
+                return String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+            }
+            if (b0 == 0xFE && b1 == 0xFF) {
+                return String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+            }
+        }
+        return String(bytes, Charsets.UTF_8).removePrefix("\uFEFF")
     }
 
     private val lenientBackupJson = Json {
@@ -221,10 +256,10 @@ internal object AtomicJsonStorage {
         for (ing in r.ingredients) {
             val amt = ing.amount
             val maxAmt = ing.maxAmount
-            if (amt != null && (!amt.isFinite() || amt < 0.0 || amt > 100_000.0)) {
+            if (amt != null && (!amt.isFinite() || amt < 0.0 || amt > MAX_INGREDIENT_AMOUNT)) {
                 return null to "$label (quantità ingrediente non valida: ${ing.name})"
             }
-            if (maxAmt != null && (!maxAmt.isFinite() || maxAmt < 0.0 || maxAmt > 100_000.0)) {
+            if (maxAmt != null && (!maxAmt.isFinite() || maxAmt < 0.0 || maxAmt > MAX_INGREDIENT_AMOUNT)) {
                 return null to "$label (quantità massima non valida: ${ing.name})"
             }
             if (amt != null && maxAmt != null && maxAmt < amt) {
@@ -232,10 +267,10 @@ internal object AtomicJsonStorage {
             }
         }
         for (st in r.steps) {
-            if (st.durationSec != null && st.durationSec !in 1..(86_400 * 7)) {
+            if (st.durationSec != null && st.durationSec !in 1..MAX_TIMER_DURATION_SEC) {
                 return null to "$label (durata timer non valida: ${st.durationSec}s)"
             }
-            if (st.extraDurationsSec.any { it !in 1..(86_400 * 7) }) {
+            if (st.extraDurationsSec.any { it !in 1..MAX_TIMER_DURATION_SEC }) {
                 return null to "$label (durata timer aggiuntiva non valida)"
             }
         }

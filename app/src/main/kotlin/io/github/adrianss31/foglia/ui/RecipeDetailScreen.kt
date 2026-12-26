@@ -30,7 +30,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddShoppingCart
+import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -107,6 +109,7 @@ fun RecipeDetailScreen(
     onOpenAiRefine: () -> Unit,
     onOpenAddToShopping: () -> Unit,
     onMarkCooked: () -> Unit,
+    onToggleArchive: () -> Unit = {},
     onResetProgress: () -> Unit,
     onPickPhoto: () -> Unit,
     onRemovePhoto: () -> Unit,
@@ -236,6 +239,19 @@ fun RecipeDetailScreen(
                                 onClick = {
                                     showOverflow = false
                                     onDuplicate()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (recipe.archived) "Ripristina dall'archivio" else "Archivia ricetta") },
+                                leadingIcon = {
+                                    Icon(
+                                        if (recipe.archived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
+                                        contentDescription = null
+                                    )
+                                },
+                                onClick = {
+                                    showOverflow = false
+                                    onToggleArchive()
                                 }
                             )
                             if (hasProgress) {

@@ -69,7 +69,8 @@ data class Recipe(
     val tags: List<String> = emptyList(),
     val createdAt: Long = 0L,
     val lastCookedAt: Long? = null,
-    val cookedCount: Int = 0
+    val cookedCount: Int = 0,
+    val archived: Boolean = false
 )
 
 @Serializable
@@ -176,6 +177,8 @@ data class ShoppingItem(
 }
 
 const val MAX_SERVINGS = 20
+const val MAX_INGREDIENT_AMOUNT = 100_000.0
+const val MAX_TIMER_DURATION_SEC = 86_400 * 7
 
 fun computeAdjustedServings(current: Int, delta: Int, maxServings: Int = MAX_SERVINGS): Int {
     if (delta == 0) return current.coerceAtLeast(1)
@@ -335,9 +338,9 @@ data class ParsedRecipeResult(
 )
 
 fun formatScaledAmount(amount: Double?, factor: Double, allowFractions: Boolean = true): String {
-    if (amount == null || amount.isNaN()) return ""
+    if (amount == null || !amount.isFinite()) return ""
     val value = amount * factor
-    if (value <= 0.0) return "0"
+    if (!value.isFinite() || value <= 0.0) return "0"
 
     if (allowFractions && value < 10.0) {
         val whole = value.toInt()
@@ -368,7 +371,7 @@ fun formatScaledAmount(amount: Double?, factor: Double, allowFractions: Boolean 
 }
 
 fun formatExactAmount(amount: Double?): String {
-    if (amount == null || amount.isNaN()) return ""
+    if (amount == null || !amount.isFinite()) return ""
     if (amount == amount.toLong().toDouble()) {
         return amount.toLong().toString()
     }
@@ -837,6 +840,7 @@ fun isIngredientSubheader(rawLine: String): Boolean {
 private const val NUM_TOKEN = """(?:\d+\s+[½¼¾⅓⅔⅛]|\d+[½¼¾⅓⅔⅛]|\d+\s+\d+/\d+|\d+/\d+|[1-9]\d{0,2}(?:\.\d{3})+(?:,\d+)?|\d+(?:[.,]\d+)?|[½¼¾⅓⅔⅛])"""
 
 private val UNIT_LIST = listOf(
+    "tablespoons", "tablespoon", "teaspoons", "teaspoon",
     "cucchiaini", "cucchiaino", "cucchiai", "cucchiaio",
     "bicchieri", "bicchiere", "mazzetti", "mazzetto",
     "spicchi", "spicchio", "rametti", "rametto",
@@ -846,8 +850,51 @@ private val UNIT_LIST = listOf(
     "ciuffi", "ciuffo", "foglie", "foglia",
     "tazze", "tazza", "fette", "fetta",
     "pezzi", "pezzo", "prese", "presa",
+    "fl oz", "pints", "pint", "cups", "cup",
+    "tbsp", "tsp", "lbs", "lb", "oz",
     "latta", "pz", "kg", "mg", "gr", "ml", "cl", "dl", "lt", "g", "l"
 ).joinToString("|")
+
+private fun convertImperialToMetric(
+    amount: Double?,
+    maxAmount: Double?,
+    unit: String
+): Triple<Double?, Double?, String> {
+    if (amount == null) return Triple(null, maxAmount, unit)
+    val low = unit.trim().lowercase().replace(Regex("""\s+"""), " ")
+    val (factor, targetUnit) = when (low) {
+        "cup", "cups" -> 240.0 to "ml"
+        "tbsp", "tablespoon", "tablespoons" -> 15.0 to "ml"
+        "tsp", "teaspoon", "teaspoons" -> 5.0 to "ml"
+        "fl oz" -> 30.0 to "ml"
+        "pint", "pints" -> 473.0 to "ml"
+        "oz" -> 28.35 to "g"
+        "lb", "lbs" -> 453.6 to "g"
+        else -> return Triple(amount, maxAmount, unit)
+    }
+    fun scaleRound(v: Double): Double? {
+        val scaled = ((v * factor) * 10.0).roundToInt() / 10.0
+        return scaled.takeIf { it.isFinite() && it > 0.0 && it <= MAX_INGREDIENT_AMOUNT }
+    }
+    val newAmt = scaleRound(amount) ?: return Triple(amount, maxAmount, unit)
+    val newMax = maxAmount?.let { scaleRound(it) }
+    return Triple(newAmt, newMax, targetUnit)
+}
+
+private val FAHRENHEIT_REGEX = Regex(
+    """\b(\d{2,3})\s*°?\s*F\b(?!\s*\([^)]*°\s*C\))""",
+    RegexOption.IGNORE_CASE
+)
+
+internal fun annotateFahrenheitTemperatures(text: String): String {
+    if (!text.contains('F', ignoreCase = true)) return text
+    return FAHRENHEIT_REGEX.replace(text) { m ->
+        val f = m.groupValues[1].toIntOrNull() ?: return@replace m.value
+        if (f !in 100..550) return@replace m.value
+        val cRounded = ((((f - 32) * 5.0 / 9.0) / 5.0).roundToInt() * 5).coerceAtLeast(30)
+        "${m.value} (≈$cRounded °C)"
+    }
+}
 
 private val ING_REGEX = Regex(
     """^($NUM_TOKEN)(?:\s*[-–—]\s*($NUM_TOKEN))?\s*(?:(?:di\s+)?($UNIT_LIST)(?=\s|$|\.))?\.?\s+(.*)$""",
@@ -879,11 +926,12 @@ private val NATURAL_TIMER_REGEX = Regex(
 
 private fun durationToSeconds(value: Int, unit: String): Int {
     val low = unit.lowercase()
-    return when {
-        low.startsWith("or") || low == "h" -> value * 3600
-        low.startsWith("sec") -> value
-        else -> value * 60
+    val rawSec = when {
+        low.startsWith("or") || low == "h" -> value.toLong() * 3600L
+        low.startsWith("sec") -> value.toLong()
+        else -> value.toLong() * 60L
     }
+    return rawSec.coerceIn(1L, MAX_TIMER_DURATION_SEC.toLong()).toInt()
 }
 
 private val ITALIAN_THOUSANDS_REGEX = Regex("""^[1-9]\d{0,2}(?:\.\d{3})+(?:,\d+)?$""")
@@ -926,11 +974,12 @@ internal fun parseFractionToken(raw: String): Double? {
     }
 
     // Italian thousands separator like "1.000", "1.500", "1.000,5"
-    if (ITALIAN_THOUSANDS_REGEX.matches(s)) {
-        return s.replace(".", "").replace(",", ".").toDoubleOrNull()
+    val parsed = if (ITALIAN_THOUSANDS_REGEX.matches(s)) {
+        s.replace(".", "").replace(",", ".").toDoubleOrNull()
+    } else {
+        s.replace(',', '.').toDoubleOrNull()
     }
-
-    return s.replace(',', '.').toDoubleOrNull()
+    return parsed?.takeIf { it.isFinite() && it >= 0.0 && it <= MAX_INGREDIENT_AMOUNT }
 }
 
 fun parseIngredientLine(rawLine: String): Ingredient {
@@ -947,15 +996,21 @@ fun parseIngredientLine(rawLine: String): Ingredient {
 
     val match = ING_REGEX.find(clean)
     return if (match != null) {
-        val amount = parseFractionToken(match.groupValues[1])
-        val maxAmount = match.groupValues[2].takeIf { it.isNotBlank() }?.let { parseFractionToken(it) }
+        val rawAmt = parseFractionToken(match.groupValues[1])
+        val rawMax = match.groupValues[2].takeIf { it.isNotBlank() }?.let { parseFractionToken(it) }
         val unit = match.groupValues[3].trim()
         val rawName = match.groupValues[4].trim()
         val name = rawName.replace(Regex("""^(?:di|d['’])\s*""", RegexOption.IGNORE_CASE), "").trim()
-        if (name.isEmpty()) {
+        if (name.isEmpty() || rawAmt == null) {
             Ingredient(amount = null, unit = "", name = clean)
         } else {
-            Ingredient(amount = amount, unit = unit, name = name, maxAmount = maxAmount)
+            val (normMin, normMax) = if (rawMax != null && rawMax < rawAmt) {
+                rawMax to rawAmt
+            } else {
+                rawAmt to rawMax
+            }
+            val (finalAmt, finalMax, finalUnit) = convertImperialToMetric(normMin, normMax, unit)
+            Ingredient(amount = finalAmt, unit = finalUnit, name = name, maxAmount = finalMax)
         }
     } else {
         Ingredient(amount = null, unit = "", name = clean)
@@ -1115,7 +1170,9 @@ fun rebuildStepsPreservingNotes(
 }
 
 fun parseStepLine(rawLine: String, ingredients: List<Ingredient>, existingNote: String = ""): RecipeStep {
-    var cleanStep = rawLine.replace(Regex("""^\d+[.)]\s*"""), "").replace("**", "").trim()
+    var cleanStep = annotateFahrenheitTemperatures(
+        rawLine.replace(Regex("""^\d+[.)]\s*"""), "").replace("**", "").trim()
+    )
     val durations = mutableListOf<Int>()
     val bracketRangeMatches = BRACKET_RANGE_TIMER_REGEX.findAll(cleanStep).toList()
     val bracketMatches = BRACKET_TIMER_REGEX.findAll(cleanStep).toList()
@@ -1140,13 +1197,15 @@ fun parseStepLine(rawLine: String, ingredients: List<Ingredient>, existingNote: 
                     hours != null -> {
                         val mins = m.groupValues[2].toIntOrNull() ?: 0
                         val secs = m.groupValues[3].toIntOrNull() ?: 0
-                        hours * 3600 + mins * 60 + secs
+                        (hours.toLong() * 3600L + mins.toLong() * 60L + secs.toLong())
+                            .coerceIn(0L, MAX_TIMER_DURATION_SEC.toLong()).toInt()
                     }
                     minsOnly != null -> {
                         val secs = m.groupValues[6].toIntOrNull() ?: 0
-                        minsOnly * 60 + secs
+                        (minsOnly.toLong() * 60L + secs.toLong())
+                            .coerceIn(0L, MAX_TIMER_DURATION_SEC.toLong()).toInt()
                     }
-                    secsOnly != null -> secsOnly
+                    secsOnly != null -> secsOnly.coerceIn(0, MAX_TIMER_DURATION_SEC)
                     else -> 0
                 }
                 if (totalSec > 0) durations += totalSec
@@ -1324,7 +1383,8 @@ fun combineSharedSubjectAndBody(subject: String?, body: String): String {
 }
 
 private fun preprocessLLMRawLines(raw: String): List<String> {
-    val withoutFences = raw.lines()
+    val sanitizedRaw = raw.removePrefix("\uFEFF").replace("\uFEFF", "")
+    val withoutFences = sanitizedRaw.lines()
         .map { it.trim() }
         .filter { it.isNotEmpty() && !CODE_FENCE_LINE_REGEX.matches(it) }
     if (withoutFences.size < 3) return withoutFences
@@ -2074,7 +2134,7 @@ fun suggestRecipesForTonight(
     val primaryTerms = parseTermsFromChunks(pantryQuery.split(",", ";", "\n"))
 
     val candidates = recipes.filter { r ->
-        maxTimeMin == null || r.timeMin <= maxTimeMin
+        !r.archived && (maxTimeMin == null || r.timeMin <= maxTimeMin)
     }
     if (candidates.isEmpty()) return emptyList()
 

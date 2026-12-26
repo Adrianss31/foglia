@@ -54,6 +54,12 @@ class TimerService : Service() {
         val timerId = intent?.getStringExtra(EXTRA_TIMER_ID)
         when (intent?.action) {
             ACTION_TOGGLE -> if (timerId != null) TimerManager.toggleTimer(this, timerId)
+            ACTION_ADD_MINUTE -> {
+                if (timerId != null) {
+                    TimerManager.addMinute(this, timerId)
+                    acknowledgeAlert(timerId)
+                }
+            }
             ACTION_REMOVE -> {
                 if (timerId != null) {
                     TimerManager.removeTimer(this, timerId)
@@ -321,6 +327,7 @@ class TimerService : Service() {
 
         const val ACTION_SYNC = "io.github.adrianss31.foglia.timer.SYNC"
         const val ACTION_TOGGLE = "io.github.adrianss31.foglia.timer.TOGGLE"
+        const val ACTION_ADD_MINUTE = "io.github.adrianss31.foglia.timer.ADD_MINUTE"
         const val ACTION_REMOVE = "io.github.adrianss31.foglia.timer.REMOVE"
         const val ACTION_DISMISS_ALERT = "io.github.adrianss31.foglia.timer.DISMISS_ALERT"
         const val EXTRA_TIMER_ID = "timer_id"
@@ -405,6 +412,16 @@ class TimerService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
 
+            val addMinuteIntent = PendingIntent.getService(
+                context,
+                timer.id.hashCode() + 5,
+                Intent(context, TimerService::class.java).apply {
+                    action = ACTION_ADD_MINUTE
+                    putExtra(EXTRA_TIMER_ID, timer.id)
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
             val title = if (expiredWhileOffline) "Timer scaduto (a dispositivo spento)" else "Timer scaduto!"
             val text = if (expiredWhileOffline) {
                 "${timer.label} · scaduto durante lo spegnimento"
@@ -421,6 +438,7 @@ class TimerService : Service() {
                 .setAutoCancel(true)
                 .setContentIntent(openIntent)
                 .setDeleteIntent(dismissIntent)
+                .addAction(0, "+1 min", addMinuteIntent)
                 .addAction(0, "OK", dismissIntent)
                 .addAction(0, "Chiudi timer", removeIntent)
                 .build()

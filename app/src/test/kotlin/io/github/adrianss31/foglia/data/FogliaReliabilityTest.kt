@@ -2083,4 +2083,108 @@ class FogliaReliabilityTest {
         assertTrue(res.isFailure)
         assertTrue(res.exceptionOrNull()?.message?.contains("File troppo grande") == true)
     }
+
+    // --- Issue #129: Parser & backup validator share invariants (no inverted range, Infinity, or huge timers) ---
+
+    @Test
+    fun parserAndBackupValidator_shareInvariantsForRangesHugeAmountsAndTimers() {
+        val inverted = parseIngredientLine("- 3-2 cucchiai zucchero")
+        assertEquals(2.0, inverted.amount!!, 0.001)
+        assertEquals(3.0, inverted.maxAmount!!, 0.001)
+
+        val huge = parseIngredientLine("- 200000 g farina")
+        assertNull(huge.amount)
+
+        val overflow = parseIngredientLine("- ${"9".repeat(400)} g sale")
+        assertNull(overflow.amount)
+        assertEquals("", formatExactAmount(Double.POSITIVE_INFINITY))
+
+        val hugeStep = parseStepLine("Lascia maturare [timer: 200 ore].", emptyList())
+        assertEquals(MAX_TIMER_DURATION_SEC, hugeStep.durationSec)
+
+        // Round-trip: recipe built by parser passes backup validator with zero rejections
+        val built = Recipe(
+            id = "p1",
+            title = "Ricetta Parser",
+            ingredients = listOf(inverted, huge, overflow),
+            steps = listOf(hugeStep)
+        )
+        val backupJson = json.encodeToString(FogliaBackup(recipes = listOf(built)))
+        val validated = AtomicJsonStorage.parseValidatedBackupDetailed(backupJson, json)!!
+        assertEquals(1, validated.validRecipes.size)
+        assertTrue(validated.invalidReasons.isEmpty())
+    }
+
+    // --- Issue #130: Imperial units converted to metric & °F annotated in steps ---
+
+    @Test
+    fun parseIngredientAndStep_convertsImperialUnitsAndAnnotatesFahrenheit() {
+        val cups = parseIngredientLine("2 cups flour")
+        assertEquals(480.0, cups.amount!!, 0.1)
+        assertEquals("ml", cups.unit)
+        assertEquals("flour", cups.name)
+
+        val lb = parseIngredientLine("1 lb ground beef")
+        assertEquals(453.6, lb.amount!!, 0.1)
+        assertEquals("g", lb.unit)
+        assertEquals("ground beef", lb.name)
+
+        val tbsp = parseIngredientLine("2 tbsp olive oil")
+        assertEquals(30.0, tbsp.amount!!, 0.1)
+        assertEquals("ml", tbsp.unit)
+        assertEquals("olive oil", tbsp.name)
+
+        // Merges with metric shopping item cleanly
+        val merged = mergeShoppingItems(
+            listOf(ShoppingItem(id = "1", name = "ground beef", amount = lb.amount, unit = lb.unit)),
+            listOf(ShoppingItem(id = "2", name = "ground beef", amount = 500.0, unit = "g"))
+        )
+        assertEquals(1, merged.size)
+        assertEquals(953.6, merged[0].amount!!, 0.1)
+
+        // °F annotation in step & preserved unscaled
+        val step = parseStepLine("Bake at 350 °F for 20 min.", emptyList())
+        assertTrue(step.text.contains("350 °F (≈175 °C)"))
+        val scaled = scaleStepText(step.text, 2.0, emptyList())
+        assertTrue(scaled.contains("350 °F (≈175 °C)"))
+    }
+
+    // --- Issue #131: UTF-8 BOM & UTF-16 LE/BE detection for backup and Markdown ---
+
+    @Test
+    fun bomAndEncodingHandling_decodesUtf8BomUtf16AndStripsMarkdownBom() {
+        val sampleJson = json.encodeToString(FogliaBackup(recipes = listOf(Recipe(id = "b1", title = "Pasta"))))
+        val utf8WithBom = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + sampleJson.toByteArray(Charsets.UTF_8)
+        val decodedUtf8 = AtomicJsonStorage.readStreamWithSizeLimit(ByteArrayInputStream(utf8WithBom))
+        assertNotNull(AtomicJsonStorage.parseValidatedBackupDetailed(decodedUtf8, json))
+
+        val utf16LeWithBom = byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + sampleJson.toByteArray(Charsets.UTF_16LE)
+        val decodedUtf16 = AtomicJsonStorage.readStreamWithSizeLimit(ByteArrayInputStream(utf16LeWithBom))
+        assertNotNull(AtomicJsonStorage.parseValidatedBackupDetailed(decodedUtf16, json))
+
+        val mdWithBom = "\uFEFF# Pasta al Sugo\nPorzioni: 2\n## Ingredienti\n- 200 g Pasta\n## Preparazione\n1. Cuoci."
+        val parsedMd = parseLLMRecipeDetailed(mdWithBom)
+        assertNotNull(parsedMd)
+        assertEquals("Pasta al Sugo", parsedMd!!.recipe.title)
+    }
+
+    // --- Issue #132: Archived recipes excluded from Tonight & preserved in JSON backup ---
+
+    @Test
+    fun archivedRecipes_excludedFromTonightAndSurviveBackupRoundTrip() {
+        val active = Recipe(id = "a1", title = "Pasta Attiva", archived = false)
+        val archived = Recipe(id = "a2", title = "Esperimento Archiviato", archived = true)
+        val tonight = suggestRecipesForTonight(listOf(active, archived))
+        assertEquals(listOf("a1"), tonight.map { it.recipe.id })
+
+        // Backup round-trip preserves archived flag; legacy JSON without archived defaults to false
+        val exported = json.encodeToString(FogliaBackup(recipes = listOf(active, archived)))
+        val reimported = AtomicJsonStorage.parseValidatedBackupDetailed(exported, json)!!.validRecipes
+        assertFalse(reimported[0].archived)
+        assertTrue(reimported[1].archived)
+
+        val legacyJson = """{"app":"Foglia","version":3,"recipes":[{"id":"old","title":"Vecchia"}]}"""
+        val legacy = AtomicJsonStorage.parseValidatedBackupDetailed(legacyJson, json)!!.validRecipes
+        assertFalse(legacy[0].archived)
+    }
 }

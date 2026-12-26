@@ -449,6 +449,49 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         persistRecipes(next)
     }
 
+    fun markRecipeCookedWithUndo(recipeId: String) {
+        val prevRecipe = _recipes.value.firstOrNull { it.id == recipeId } ?: return
+        val prevLastCookedAt = prevRecipe.lastCookedAt
+        val prevCookedCount = prevRecipe.cookedCount
+        val newCount = prevCookedCount + 1
+        markRecipeCooked(recipeId)
+        showSnackbar(
+            msg = "Segnata come cucinata (${newCount}×)",
+            actionLabel = "Annulla",
+            onAction = {
+                persistRecipes(
+                    restoreRecipeCookedStats(
+                        recipes = _recipes.value,
+                        recipeId = recipeId,
+                        previousLastCookedAt = prevLastCookedAt,
+                        previousCookedCount = prevCookedCount
+                    )
+                )
+            }
+        )
+    }
+
+    fun toggleArchived(recipeId: String) {
+        val target = _recipes.value.firstOrNull { it.id == recipeId } ?: return
+        val nowArchived = !target.archived
+        val next = _recipes.value.map { r ->
+            if (r.id == recipeId) r.copy(archived = nowArchived) else r
+        }
+        persistRecipes(next) {
+            val msg = if (nowArchived) "Archiviata: ${target.title}" else "Ripristinata in libreria: ${target.title}"
+            showSnackbar(
+                msg = msg,
+                actionLabel = "Annulla",
+                onAction = {
+                    val reverted = _recipes.value.map { r ->
+                        if (r.id == recipeId) r.copy(archived = !nowArchived) else r
+                    }
+                    persistRecipes(reverted)
+                }
+            )
+        }
+    }
+
     fun completeRecipeCooking(recipeId: String) {
         val prevRecipe = _recipes.value.firstOrNull { it.id == recipeId }
         val prevLastCookedAt = prevRecipe?.lastCookedAt
@@ -840,7 +883,9 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 prepareBackupImport(raw)
             }.onFailure { err ->
-                val detail = err.message?.takeIf { it.contains("File troppo grande") }
+                val detail = err.message?.takeIf {
+                    it.contains("File troppo grande") || it.contains("Codifica file non supportata")
+                }
                 showSnackbar(detail ?: "Impossibile leggere il file", urgent = true)
             }
         }
