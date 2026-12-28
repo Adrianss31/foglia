@@ -1,7 +1,10 @@
 package io.github.adrianss31.foglia.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,13 +34,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.automirrored.rounded.ViewList
+import androidx.compose.material.icons.rounded.AddShoppingCart
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Eco
 import androidx.compose.material.icons.rounded.GridView
@@ -46,9 +52,12 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -75,6 +84,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,11 +104,15 @@ import io.github.adrianss31.foglia.data.sortRecipesByName
 import io.github.adrianss31.foglia.ui.theme.categoryColor
 import kotlinx.coroutines.flow.StateFlow
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LibraryScreen(
     recipes: List<Recipe>,
     timersFlow: StateFlow<List<ActiveTimer>>,
     onlyFavorites: Boolean,
+    showArchived: Boolean = false,
+    onShowArchivedChange: (Boolean) -> Unit = {},
+    onOpenArchiveFromFavorites: () -> Unit = {},
     isDark: Boolean,
     gridMode: Boolean,
     sortOrder: LibrarySortOrder,
@@ -108,6 +125,7 @@ fun LibraryScreen(
     onToggleRepeatTimerAlert: () -> Unit = {},
     onToggleGridMode: () -> Unit,
     onChangeSortOrder: (LibrarySortOrder) -> Unit,
+    onOpenKitchenStats: () -> Unit = {},
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onResetToSampleRecipes: () -> Unit = {},
@@ -115,19 +133,63 @@ fun LibraryScreen(
     onOpenTonight: () -> Unit,
     onOpenTimers: () -> Unit,
     onToggleArchive: (String) -> Unit = {},
+    onBatchSetArchived: (Set<String>, Boolean) -> Unit = { _, _ -> },
+    onBatchSetFavorite: (Set<String>, Boolean) -> Unit = { _, _ -> },
+    onBatchAddToShopping: (Set<String>) -> Unit = {},
+    onBatchDelete: (Set<String>) -> Unit = {},
     onOpenRecipe: (String) -> Unit
 ) {
+    val haptic = LocalHapticFeedback.current
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedFilter by rememberSaveable { mutableStateOf("all") }
     var selectedTag by rememberSaveable { mutableStateOf<String?>(null) }
-    var showArchived by rememberSaveable { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
 
+    val selectionMode = selectedIds.isNotEmpty()
     val viewingArchive = showArchived && !onlyFavorites
     val archivedCount = remember(recipes) { recipes.count { it.archived } }
+    val activeCount = remember(recipes) { recipes.count { !it.archived } }
     val scopedRecipes = remember(recipes, viewingArchive) {
         if (viewingArchive) recipes.filter { it.archived } else recipes.filter { !it.archived }
+    }
+
+    LaunchedEffect(scopedRecipes, onlyFavorites, viewingArchive) {
+        if (selectedIds.isNotEmpty()) {
+            val validIds = scopedRecipes.mapTo(HashSet()) { it.id }
+            val next = selectedIds.intersect(validIds)
+            if (next != selectedIds) selectedIds = next
+        }
+    }
+
+    BackHandler(enabled = selectionMode) {
+        selectedIds = emptySet()
+    }
+
+    if (showBatchDeleteConfirm && selectedIds.isNotEmpty()) {
+        val count = selectedIds.size
+        AlertDialog(
+            onDismissRequest = { showBatchDeleteConfirm = false },
+            title = { Text(if (count == 1) "Eliminare 1 ricetta?" else "Eliminare $count ricette?") },
+            text = { Text("Potrai annullare subito dalla barra in basso.") },
+            confirmButton = {
+                Button(onClick = {
+                    val toDelete = selectedIds
+                    showBatchDeleteConfirm = false
+                    selectedIds = emptySet()
+                    onBatchDelete(toDelete)
+                }) {
+                    Text("Elimina")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchDeleteConfirm = false }) {
+                    Text("Annulla")
+                }
+            }
+        )
     }
 
     val availableTags = remember(scopedRecipes) {
@@ -184,7 +246,16 @@ fun LibraryScreen(
                 compareByDescending<Recipe> { it.lastCookedAt ?: Long.MIN_VALUE }
                     .thenByDescending { it.createdAt }
             )
+            LibrarySortOrder.MOST_COOKED -> base.sortedWith(
+                compareByDescending<Recipe> { it.cookedCount }
+                    .thenByDescending { it.lastCookedAt ?: Long.MIN_VALUE }
+                    .thenByDescending { it.createdAt }
+            )
         }
+    }
+
+    fun toggleSelection(recipeId: String) {
+        selectedIds = if (recipeId in selectedIds) selectedIds - recipeId else selectedIds + recipeId
     }
 
     Column(
@@ -193,130 +264,211 @@ fun LibraryScreen(
             .statusBarsPadding()
             .padding(bottom = contentPadding.calculateBottomPadding())
     ) {
-        // Top App Bar (cleaner hierarchy: Tonight + Grid + Sort + Overflow)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(
-                    Icons.Rounded.Eco,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(26.dp)
-                )
-                Text(
-                    text = when {
-                        onlyFavorites -> "Preferite"
-                        viewingArchive -> "Archivio"
-                        else -> "Foglia"
-                    },
-                    style = MaterialTheme.typography.headlineMedium
-                )
+        // Top App Bar (or Contextual Multi-Select Bar)
+        if (selectionMode) {
+            val selectedRecipes = remember(scopedRecipes, selectedIds) {
+                scopedRecipes.filter { it.id in selectedIds }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (recipes.isNotEmpty()) {
-                    IconButton(onClick = onOpenTonight) {
-                        Icon(
-                            Icons.Rounded.AutoAwesome,
-                            contentDescription = "Cosa cucino stasera?",
-                            tint = MaterialTheme.colorScheme.tertiary
+            val anyNotFavorite = selectedRecipes.any { !it.favorite }
+            val allFilteredSelected = filtered.isNotEmpty() && filtered.all { it.id in selectedIds }
+
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { selectedIds = emptySet() }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Chiudi selezione")
+                        }
+                        Text(
+                            text = "${selectedIds.size}",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
                         )
                     }
-                }
-                IconButton(onClick = onToggleGridMode) {
-                    Icon(
-                        if (gridMode) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
-                        contentDescription = if (gridMode) "Vista lista" else "Vista griglia"
-                    )
-                }
-                Box {
-                    IconButton(onClick = { showSortMenu = true }) {
-                        Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Ordina ricette")
-                    }
-                    DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
-                        LibrarySortOrder.entries.forEach { order ->
-                            DropdownMenuItem(
-                                text = { Text(order.label) },
-                                trailingIcon = {
-                                    if (order == sortOrder) {
-                                        Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    }
-                                },
-                                onClick = {
-                                    showSortMenu = false
-                                    onChangeSortOrder(order)
-                                }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = {
+                            selectedIds = if (allFilteredSelected) emptySet() else filtered.mapTo(HashSet()) { it.id }
+                        }) {
+                            Icon(
+                                Icons.Rounded.SelectAll,
+                                contentDescription = if (allFilteredSelected) "Deseleziona tutte" else "Seleziona tutte"
                             )
+                        }
+                        IconButton(onClick = {
+                            val ids = selectedIds
+                            selectedIds = emptySet()
+                            onBatchSetFavorite(ids, anyNotFavorite)
+                        }) {
+                            Icon(
+                                if (anyNotFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                contentDescription = if (anyNotFavorite) "Aggiungi alle preferite" else "Rimuovi dalle preferite"
+                            )
+                        }
+                        IconButton(onClick = {
+                            val ids = selectedIds
+                            selectedIds = emptySet()
+                            onBatchAddToShopping(ids)
+                        }) {
+                            Icon(Icons.Rounded.AddShoppingCart, contentDescription = "Aggiungi alla lista spesa")
+                        }
+                        IconButton(onClick = {
+                            val ids = selectedIds
+                            selectedIds = emptySet()
+                            onBatchSetArchived(ids, !viewingArchive)
+                        }) {
+                            Icon(
+                                if (viewingArchive) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
+                                contentDescription = if (viewingArchive) "Ripristina dall'archivio" else "Archivia selezionate"
+                            )
+                        }
+                        IconButton(onClick = { showBatchDeleteConfirm = true }) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Elimina selezionate")
                         }
                     }
                 }
-                Box {
-                    IconButton(onClick = { showOverflowMenu = true }) {
-                        Icon(Icons.Rounded.MoreVert, contentDescription = "Impostazioni e backup")
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(
+                        Icons.Rounded.Eco,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(26.dp)
+                    )
+                    Text(
+                        text = when {
+                            onlyFavorites -> "Preferite"
+                            viewingArchive -> "Archivio"
+                            else -> "Foglia"
+                        },
+                        style = MaterialTheme.typography.headlineMedium
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (activeCount > 0) {
+                        IconButton(onClick = onOpenTonight) {
+                            Icon(
+                                Icons.Rounded.AutoAwesome,
+                                contentDescription = "Cosa cucino stasera?",
+                                tint = MaterialTheme.colorScheme.tertiary
+                            )
+                        }
                     }
-                    DropdownMenu(expanded = showOverflowMenu, onDismissRequest = { showOverflowMenu = false }) {
-                        DropdownMenuItem(
-                            text = { Text(if (isDark) "Tema chiaro" else "Tema scuro") },
-                            leadingIcon = {
-                                Icon(
-                                    if (isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                                    contentDescription = null
-                                )
-                            },
-                            onClick = {
-                                showOverflowMenu = false
-                                onToggleTheme()
-                            }
+                    IconButton(onClick = onToggleGridMode) {
+                        Icon(
+                            if (gridMode) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
+                            contentDescription = if (gridMode) "Vista lista" else "Vista griglia"
                         )
-                        DropdownMenuItem(
-                            text = { Text(if (repeatTimerAlert) "Avviso timer: ripetuto" else "Avviso timer: singolo") },
-                            leadingIcon = {
-                                Icon(
-                                    if (repeatTimerAlert) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
-                                    contentDescription = null
+                    }
+                    Box {
+                        IconButton(onClick = { showSortMenu = true }) {
+                            Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Ordina ricette")
+                        }
+                        DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+                            LibrarySortOrder.entries.forEach { order ->
+                                DropdownMenuItem(
+                                    text = { Text(order.label) },
+                                    trailingIcon = {
+                                        if (order == sortOrder) {
+                                            Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        }
+                                    },
+                                    onClick = {
+                                        showSortMenu = false
+                                        onChangeSortOrder(order)
+                                    }
                                 )
-                            },
-                            onClick = {
-                                showOverflowMenu = false
-                                onToggleRepeatTimerAlert()
                             }
-                        )
-                        if (!onlyFavorites && (archivedCount > 0 || showArchived)) {
+                        }
+                    }
+                    Box {
+                        IconButton(onClick = { showOverflowMenu = true }) {
+                            Icon(Icons.Rounded.MoreVert, contentDescription = "Impostazioni e backup")
+                        }
+                        DropdownMenu(expanded = showOverflowMenu, onDismissRequest = { showOverflowMenu = false }) {
                             DropdownMenuItem(
-                                text = { Text(if (showArchived) "Torna alla libreria" else "Archivio ($archivedCount)") },
+                                text = { Text("La tua cucina") },
+                                leadingIcon = { Icon(Icons.Rounded.BarChart, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onOpenKitchenStats()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (isDark) "Tema chiaro" else "Tema scuro") },
                                 leadingIcon = {
                                     Icon(
-                                        if (showArchived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
+                                        if (isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
                                         contentDescription = null
                                     )
                                 },
                                 onClick = {
                                     showOverflowMenu = false
-                                    showArchived = !showArchived
+                                    onToggleTheme()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (repeatTimerAlert) "Avviso timer: ripetuto" else "Avviso timer: singolo") },
+                                leadingIcon = {
+                                    Icon(
+                                        if (repeatTimerAlert) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
+                                        contentDescription = null
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onToggleRepeatTimerAlert()
+                                }
+                            )
+                            if (!onlyFavorites && (archivedCount > 0 || showArchived)) {
+                                DropdownMenuItem(
+                                    text = { Text(if (showArchived) "Torna alla libreria" else "Archivio ($archivedCount)") },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (showArchived) Icons.Rounded.Unarchive else Icons.Rounded.Archive,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onShowArchivedChange(!showArchived)
+                                    }
+                                )
+                            }
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Esporta backup JSON") },
+                                leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onExportBackup()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Importa backup JSON") },
+                                leadingIcon = { Icon(Icons.Rounded.Upload, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    onImportBackup()
                                 }
                             )
                         }
-                        HorizontalDivider()
-                        DropdownMenuItem(
-                            text = { Text("Esporta backup JSON") },
-                            leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null) },
-                            onClick = {
-                                showOverflowMenu = false
-                                onExportBackup()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Importa backup JSON") },
-                            leadingIcon = { Icon(Icons.Rounded.Upload, contentDescription = null) },
-                            onClick = {
-                                showOverflowMenu = false
-                                onImportBackup()
-                            }
-                        )
                     }
                 }
             }
@@ -563,7 +715,7 @@ fun LibraryScreen(
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    TextButton(onClick = { showArchived = false }) {
+                    TextButton(onClick = { onShowArchivedChange(false) }) {
                         Text("Torna alla libreria")
                     }
                 }
@@ -572,7 +724,7 @@ fun LibraryScreen(
 
         if (filtered.isEmpty()) {
             Column(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp, horizontal = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -582,9 +734,12 @@ fun LibraryScreen(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(34.dp)
                 )
-                val hasAnyFavorites = remember(recipes) { recipes.any { it.favorite } }
+                val hasAnyActiveFavorites = remember(recipes) { recipes.any { it.favorite && !it.archived } }
+                val archivedFavCount = remember(recipes) { recipes.count { it.favorite && it.archived } }
                 val emptyMessage = when {
-                    onlyFavorites && !hasAnyFavorites -> "Nessuna ricetta preferita."
+                    onlyFavorites && !hasAnyActiveFavorites && archivedFavCount > 0 ->
+                        if (archivedFavCount == 1) "Hai 1 preferita in Archivio." else "Hai $archivedFavCount preferite in Archivio."
+                    onlyFavorites && !hasAnyActiveFavorites -> "Nessuna ricetta preferita."
                     onlyFavorites && hasActiveFilters -> "Nessuna preferita corrisponde ai filtri attivi."
                     hasActiveFilters -> "Nessuna ricetta corrisponde ai filtri attivi."
                     else -> "Nessuna ricetta trovata."
@@ -595,6 +750,16 @@ fun LibraryScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
                 )
+                if (onlyFavorites && !hasAnyActiveFavorites && archivedFavCount > 0) {
+                    OutlinedButton(
+                        onClick = onOpenArchiveFromFavorites,
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Rounded.Archive, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Apri Archivio")
+                    }
+                }
             }
         } else if (gridMode) {
             LazyVerticalGrid(
@@ -606,11 +771,33 @@ fun LibraryScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(filtered, key = { it.id }) { recipe ->
-                    RecipeGridCard(
-                        recipe = recipe,
-                        isDark = isDark,
-                        onClick = { onOpenRecipe(recipe.id) }
-                    )
+                    val isSelected = recipe.id in selectedIds
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        RecipeGridCard(
+                            recipe = recipe,
+                            isDark = isDark,
+                            selected = isSelected,
+                            onClick = {
+                                if (selectionMode) toggleSelection(recipe.id) else onOpenRecipe(recipe.id)
+                            },
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                toggleSelection(recipe.id)
+                            }
+                        )
+                        if (viewingArchive && !selectionMode) {
+                            OutlinedButton(
+                                onClick = { onToggleArchive(recipe.id) },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Rounded.Unarchive, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Ripristina", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
                 }
             }
         } else {
@@ -621,13 +808,21 @@ fun LibraryScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(filtered, key = { it.id }) { recipe ->
+                    val isSelected = recipe.id in selectedIds
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         RecipeRowCard(
                             recipe = recipe,
                             isDark = isDark,
-                            onClick = { onOpenRecipe(recipe.id) }
+                            selected = isSelected,
+                            onClick = {
+                                if (selectionMode) toggleSelection(recipe.id) else onOpenRecipe(recipe.id)
+                            },
+                            onLongClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                toggleSelection(recipe.id)
+                            }
                         )
-                        if (viewingArchive) {
+                        if (viewingArchive && !selectionMode) {
                             OutlinedButton(
                                 onClick = { onToggleArchive(recipe.id) },
                                 shape = RoundedCornerShape(10.dp),
@@ -645,20 +840,29 @@ fun LibraryScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun RecipeRowCard(
     recipe: Recipe,
     isDark: Boolean,
-    onClick: () -> Unit
+    selected: Boolean = false,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null
 ) {
     val lastCooked = remember(recipe.lastCookedAt) { formatLastCookedDate(recipe.lastCookedAt) }
 
     Surface(
-        onClick = onClick,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            if (selected) 2.dp else 1.dp,
+            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+        ),
         shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .semantics { this.selected = selected }
     ) {
         Row(
             modifier = Modifier.padding(12.dp),
@@ -759,7 +963,18 @@ fun RecipeRowCard(
                 }
             }
 
-            if (recipe.favorite) {
+            if (selected) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    shape = CircleShape,
+                    modifier = Modifier.size(22.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Check, contentDescription = "Selezionata", modifier = Modifier.size(14.dp))
+                    }
+                }
+            } else if (recipe.favorite) {
                 Icon(
                     Icons.Rounded.Star,
                     contentDescription = "Preferita",
@@ -771,18 +986,27 @@ fun RecipeRowCard(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun RecipeGridCard(
     recipe: Recipe,
     isDark: Boolean,
-    onClick: () -> Unit
+    selected: Boolean = false,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null
 ) {
     Surface(
-        onClick = onClick,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            if (selected) 2.dp else 1.dp,
+            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+        ),
         shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .semantics { this.selected = selected }
     ) {
         Column {
             Box(
@@ -828,6 +1052,21 @@ fun RecipeGridCard(
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
+                    }
+                }
+                if (selected) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp)
+                            .size(24.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.Check, contentDescription = "Selezionata", modifier = Modifier.size(15.dp))
+                        }
                     }
                 }
                 if (recipe.favorite) {

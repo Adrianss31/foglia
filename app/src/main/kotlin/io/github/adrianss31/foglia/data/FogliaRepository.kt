@@ -240,10 +240,22 @@ internal object AtomicJsonStorage {
         allowSpecialFloatingPointValues = true
     }
 
-    private fun validateAndSanitizeBackupRecipe(
+    private const val UNIX_SECONDS_MIN = 946_684_800L      // 2000-01-01T00:00:00Z in seconds
+    private const val UNIX_SECONDS_MAX = 4_102_444_800L    // 2100-01-01T00:00:00Z in seconds
+    private const val FUTURE_TIMESTAMP_TOLERANCE_MS = 86_400_000L // 24h clock skew tolerance
+
+    private fun normalizeBackupTimestamp(raw: Long, nowMs: Long): Long? {
+        if (raw < 0L) return null
+        val normalized = if (raw in UNIX_SECONDS_MIN..UNIX_SECONDS_MAX) raw * 1000L else raw
+        if (normalized > nowMs + FUTURE_TIMESTAMP_TOLERANCE_MS) return null
+        return normalized
+    }
+
+    internal fun validateAndSanitizeBackupRecipe(
         r: Recipe,
         idx: Int,
-        seenIds: MutableSet<String>
+        seenIds: MutableSet<String>,
+        nowMs: Long = System.currentTimeMillis()
     ): Pair<Recipe?, String?> {
         val label = r.title.trim().ifEmpty { "Ricetta #${idx + 1}" }
         if (r.id.isBlank()) return null to "$label (ID mancante)"
@@ -252,6 +264,16 @@ internal object AtomicJsonStorage {
         if (r.timeMin !in 1..1440) return null to "$label (tempo non valido: ${r.timeMin} min)"
         if (r.cookedCount < 0) return null to "$label (conteggio cotture non valido)"
         if (!seenIds.add(r.id)) return null to "$label (ID duplicato: ${r.id})"
+
+        val normalizedCreatedAt = normalizeBackupTimestamp(r.createdAt, nowMs)
+            ?: return null to "$label (data creazione non valida)"
+        val normalizedLastCookedAt = if (r.lastCookedAt != null) {
+            normalizeBackupTimestamp(r.lastCookedAt, nowMs)
+                ?: return null to "$label (data ultima cottura non valida)"
+        } else {
+            null
+        }
+        val reconciledCookedCount = if (r.cookedCount == 0 && normalizedLastCookedAt != null) 1 else r.cookedCount
 
         for (ing in r.ingredients) {
             val amt = ing.amount
@@ -291,8 +313,9 @@ internal object AtomicJsonStorage {
         val sanitized = r.copy(
             category = sanitizedCategory,
             steps = sanitizedSteps,
-            createdAt = r.createdAt.coerceAtLeast(0L),
-            lastCookedAt = r.lastCookedAt?.takeIf { it >= 0L }
+            createdAt = normalizedCreatedAt,
+            lastCookedAt = normalizedLastCookedAt,
+            cookedCount = reconciledCookedCount
         )
         return sanitized to null
     }

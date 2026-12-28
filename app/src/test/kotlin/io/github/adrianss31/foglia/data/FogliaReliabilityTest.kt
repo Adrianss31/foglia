@@ -2187,4 +2187,195 @@ class FogliaReliabilityTest {
         val legacy = AtomicJsonStorage.parseValidatedBackupDetailed(legacyJson, json)!!.validRecipes
         assertFalse(legacy[0].archived)
     }
+
+    // --- Issue #137: Shopping merge unifies cucchiai/cucchiaini/tazze with ml/l ---
+
+    @Test
+    fun mergeShoppingItems_unifiesHouseholdVolumeUnitsWithMlAndPreservesSameUnit() {
+        // Same household unit stays readable
+        val sameSpoon = mergeShoppingItems(
+            listOf(ShoppingItem(id = "1", name = "Olio", amount = 1.0, unit = "cucchiaio")),
+            listOf(ShoppingItem(id = "2", name = "Olio", amount = 2.0, unit = "cucchiai"))
+        )
+        assertEquals(1, sameSpoon.size)
+        assertEquals(3.0, sameSpoon[0].amount!!, 0.01)
+        assertEquals("cucchiai", sameSpoon[0].unit)
+
+        // Mixed cucchiai + ml -> ml (2 * 15 + 30 = 60 ml)
+        val spoonAndMl = mergeShoppingItems(
+            listOf(ShoppingItem(id = "1", name = "Olio EVO", amount = 2.0, unit = "cucchiai")),
+            listOf(ShoppingItem(id = "2", name = "Olio EVO", amount = 30.0, unit = "ml"))
+        )
+        assertEquals(1, spoonAndMl.size)
+        assertEquals(60.0, spoonAndMl[0].amount!!, 0.01)
+        assertEquals("ml", spoonAndMl[0].unit)
+
+        // Mixed cucchiaini + cucchiai -> ml (3 * 5 + 1 * 15 = 30 ml)
+        val tspAndTbsp = mergeShoppingItems(
+            listOf(ShoppingItem(id = "1", name = "Estratto di vaniglia", amount = 3.0, unit = "cucchiaini")),
+            listOf(ShoppingItem(id = "2", name = "Estratto di vaniglia", amount = 1.0, unit = "cucchiaio"))
+        )
+        assertEquals(1, tspAndTbsp.size)
+        assertEquals(30.0, tspAndTbsp[0].amount!!, 0.01)
+        assertEquals("ml", tspAndTbsp[0].unit)
+
+        // Mixed tazza + ml -> ml (240 + 200 = 440 ml)
+        val cupAndMl = mergeShoppingItems(
+            listOf(ShoppingItem(id = "1", name = "Latte", amount = 1.0, unit = "tazza")),
+            listOf(ShoppingItem(id = "2", name = "Latte", amount = 200.0, unit = "ml"))
+        )
+        assertEquals(1, cupAndMl.size)
+        assertEquals(440.0, cupAndMl[0].amount!!, 0.01)
+        assertEquals("ml", cupAndMl[0].unit)
+
+        // Range conversion: 1-2 cucchiai (15-30 ml) + 30 ml = 45-60 ml
+        val rangeMixed = mergeShoppingItems(
+            listOf(ShoppingItem(id = "1", name = "Aceto", amount = 1.0, maxAmount = 2.0, unit = "cucchiai")),
+            listOf(ShoppingItem(id = "2", name = "Aceto", amount = 30.0, unit = "ml"))
+        )
+        assertEquals(1, rangeMixed.size)
+        assertEquals(45.0, rangeMixed[0].amount!!, 0.01)
+        assertEquals(60.0, rangeMixed[0].maxAmount!!, 0.01)
+        assertEquals("ml", rangeMixed[0].unit)
+    }
+
+    // --- Issue #138: Title-first category inference with culinary exceptions & accent normalization ---
+
+    @Test
+    fun inferRecipeCategory_handlesAccentsAndCulinaryExceptionsAccurately() {
+        assertEquals(
+            "Secondi",
+            inferRecipeCategory("Pollo alla paprika", listOf(Ingredient(1.0, "cucchiaino", "Paprika dolce")))
+        )
+        assertEquals(
+            "Piatti unici",
+            inferRecipeCategory("Torta salata agli spinaci", listOf(Ingredient(200.0, "g", "Spinaci")))
+        )
+        assertEquals(
+            "Piatti unici",
+            inferRecipeCategory("Insalata di pollo e avocado", listOf(Ingredient(200.0, "g", "Pollo")))
+        )
+        assertEquals(
+            "Dolci",
+            inferRecipeCategory("Crema di mascarpone", listOf(Ingredient(250.0, "g", "Mascarpone")))
+        )
+        assertEquals(
+            "Dolci",
+            inferRecipeCategory("Crème brûlée", listOf(Ingredient(200.0, "ml", "Panna")))
+        )
+        assertEquals(
+            "Piatti unici",
+            inferRecipeCategory("Burger di manzo in panino brioche", listOf(Ingredient(200.0, "g", "Manzo")))
+        )
+        assertEquals(
+            "Piatti unici",
+            inferRecipeCategory("Chili con carne", listOf(Ingredient(10.0, "g", "Cioccolato fondente")))
+        )
+    }
+
+    // --- Issue #141: Backup timestamp validation, Unix-seconds normalization & cookedCount consistency ---
+
+    @Test
+    fun validateAndSanitizeBackupRecipe_validatesTimestampsNormalizesSecondsAndReconcilesCookedCount() {
+        val nowMs = 1_750_000_000_000L
+
+        // Negative createdAt rejected
+        val negCreated = AtomicJsonStorage.validateAndSanitizeBackupRecipe(
+            Recipe(id = "t1", title = "Negativa", createdAt = -500L), 0, mutableSetOf(), nowMs
+        )
+        assertNull(negCreated.first)
+        assertTrue(negCreated.second!!.contains("data creazione"))
+
+        // Future lastCookedAt rejected (> 24h in future)
+        val futureCooked = AtomicJsonStorage.validateAndSanitizeBackupRecipe(
+            Recipe(id = "t2", title = "Futura", createdAt = nowMs - 1000L, lastCookedAt = nowMs + 10 * 86_400_000L),
+            0, mutableSetOf(), nowMs
+        )
+        assertNull(futureCooked.first)
+        assertTrue(futureCooked.second!!.contains("ultima cottura"))
+
+        // Unix seconds (year 2025) normalized to ms AND cookedCount == 0 reconciled to 1
+        val unixSec = 1_740_000_000L
+        val secNormalized = AtomicJsonStorage.validateAndSanitizeBackupRecipe(
+            Recipe(id = "t3", title = "Secondi", createdAt = unixSec, lastCookedAt = unixSec, cookedCount = 0),
+            0, mutableSetOf(), nowMs
+        )
+        assertNotNull(secNormalized.first)
+        assertEquals(unixSec * 1000L, secNormalized.first!!.createdAt)
+        assertEquals(unixSec * 1000L, secNormalized.first!!.lastCookedAt)
+        assertEquals(1, secNormalized.first!!.cookedCount)
+    }
+
+    // --- Issue #142: Kitchen stats computation ---
+
+    @Test
+    fun computeKitchenStats_excludesArchivedAndRanksTopAndRecentCooked() {
+        val r1 = Recipe(id = "r1", title = "Pasta", cookedCount = 5, lastCookedAt = 2000L)
+        val r2 = Recipe(id = "r2", title = "Risotto", cookedCount = 2, lastCookedAt = 5000L)
+        val r3 = Recipe(id = "r3", title = "Torta", cookedCount = 0, lastCookedAt = null)
+        val rArch = Recipe(id = "r4", title = "Archiviata", cookedCount = 99, lastCookedAt = 9000L, archived = true)
+
+        val stats = computeKitchenStats(listOf(r1, r2, r3, rArch))
+        assertEquals(3, stats.totalActive)
+        assertEquals(1, stats.archivedCount)
+        assertEquals(7, stats.totalCookedCount)
+        assertEquals(2, stats.triedCount)
+        assertEquals(1, stats.neverCookedCount)
+        assertEquals(listOf("r1", "r2"), stats.topCooked.map { it.id })
+        assertEquals(listOf("r2", "r1"), stats.recentCooked.map { it.id })
+    }
+
+    // --- Issue #145: Restart expired timer preserves originalSec even after +1m snooze ---
+
+    @Test
+    fun applyRestartTimer_restoresOriginalDurationAfterSnoozeAndFallsBackForLegacy() {
+        val now = 1_750_000_000_000L
+        val snoozedThenExpired = ActiveTimer(
+            id = "t1",
+            label = "Forno",
+            totalSec = 360, // inflated from 300 by +1m
+            remainingSec = 0,
+            running = false,
+            finished = true,
+            promptDismissed = true,
+            originalSec = 300
+        )
+        val restarted = TimerManager.applyRestartTimer(snoozedThenExpired, now)
+        assertEquals(300, restarted.totalSec)
+        assertEquals(300, restarted.remainingSec)
+        assertTrue(restarted.running)
+        assertFalse(restarted.finished)
+        assertFalse(restarted.promptDismissed)
+        assertEquals(now + 300_000L, restarted.endAtEpochMs)
+
+        // Legacy timer without originalSec falls back to totalSec
+        val legacy = ActiveTimer(id = "t2", label = "Pasta", totalSec = 480, remainingSec = 0, running = false, finished = true)
+        val restartedLegacy = TimerManager.applyRestartTimer(legacy, now)
+        assertEquals(480, restartedLegacy.totalSec)
+        assertEquals(480, restartedLegacy.remainingSec)
+    }
+
+    // --- Issue #146: Frequent shopping items history & suggestions ---
+
+    @Test
+    fun frequentShoppingItems_recordsCapsAndFiltersOutActiveItems() {
+        var history = emptyList<ShoppingFrequentItem>()
+        history = recordFrequentShoppingItem(history, ShoppingItem(id = "1", name = "Latte", amount = 1.0, unit = "l"), nowMs = 100L)
+        history = recordFrequentShoppingItem(history, ShoppingItem(id = "2", name = "Pane", amount = 500.0, unit = "g"), nowMs = 200L)
+        history = recordFrequentShoppingItem(history, ShoppingItem(id = "3", name = "latte", amount = 2.0, unit = "l"), nowMs = 300L)
+
+        assertEquals(2, history.size)
+        assertEquals("latte", history[0].name)
+        assertEquals(2, history[0].count)
+        assertEquals(2.0, history[0].amount!!, 0.01)
+
+        // Active unchecked item is excluded from suggestions
+        val active = listOf(ShoppingItem(id = "a1", name = "Latte", checked = false))
+        val suggestions = suggestFrequentShoppingItems(history, active)
+        assertEquals(listOf("Pane"), suggestions.map { it.name })
+
+        // Query filters remaining suggestions
+        assertEquals(listOf("Pane"), suggestFrequentShoppingItems(history, emptyList(), query = "pan").map { it.name })
+        assertTrue(suggestFrequentShoppingItems(history, emptyList(), query = "burro").isEmpty())
+    }
 }

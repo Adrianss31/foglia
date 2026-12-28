@@ -120,6 +120,21 @@ private enum class TtsAvailability {
     UNAVAILABLE
 }
 
+private val TTS_SPEECH_RATES = listOf(0.75f, 1.0f, 1.25f, 1.5f)
+
+private fun formatTtsRateLabel(rate: Float): String = when {
+    kotlin.math.abs(rate - 0.75f) < 0.05f -> "0,75×"
+    kotlin.math.abs(rate - 1.0f) < 0.05f -> "1×"
+    kotlin.math.abs(rate - 1.25f) < 0.05f -> "1,25×"
+    kotlin.math.abs(rate - 1.5f) < 0.05f -> "1,5×"
+    else -> String.format(Locale.ITALIAN, "%.2g×", rate)
+}
+
+private fun nextTtsSpeechRate(current: Float): Float {
+    val idx = TTS_SPEECH_RATES.indexOfFirst { kotlin.math.abs(it - current) < 0.05f }
+    return TTS_SPEECH_RATES[(idx + 1) % TTS_SPEECH_RATES.size]
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CookModeScreen(
@@ -130,6 +145,8 @@ fun CookModeScreen(
     currentServings: Int,
     checkedIndices: Set<Int>,
     checkedStepKeys: Set<String> = emptySet(),
+    ttsSpeechRate: Float = 1.0f,
+    onChangeTtsSpeechRate: (Float) -> Unit = {},
     timersFlow: StateFlow<List<ActiveTimer>>,
     volumeStepEvents: SharedFlow<Int>,
     onStepChanged: (Int) -> Unit = {},
@@ -303,13 +320,8 @@ fun CookModeScreen(
     val factor = currentServings.toDouble() / recipe.baseServings.coerceAtLeast(1)
     val timers by timersFlow.collectAsState()
 
-    fun toggleSpeakCurrentStep() {
+    fun speakCurrentStep(rate: Float) {
         val engine = ttsEngine ?: return
-        if (isSpeaking) {
-            engine.stop()
-            isSpeaking = false
-            return
-        }
         val page = pagerState.currentPage
         val step = recipe.steps.getOrNull(page) ?: return
         val ingSpeech = step.ingIndices.mapNotNull { idx ->
@@ -332,8 +344,19 @@ fun CookModeScreen(
                 append(step.note)
             }
         }
+        engine.setSpeechRate(rate.coerceIn(0.5f, 2.0f))
         engine.speak(speech, TextToSpeech.QUEUE_FLUSH, null, "cook_step_$page")
         isSpeaking = true
+    }
+
+    fun toggleSpeakCurrentStep() {
+        val engine = ttsEngine ?: return
+        if (isSpeaking) {
+            engine.stop()
+            isSpeaking = false
+            return
+        }
+        speakCurrentStep(ttsSpeechRate)
     }
 
     // Find most recent finished timer linked to this recipe whose prompt hasn't been dismissed
@@ -421,6 +444,41 @@ fun CookModeScreen(
                                 if (isSpeaking) "Stop" else "Ascolta",
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    if (ttsReady) {
+                        val rateLabel = formatTtsRateLabel(ttsSpeechRate)
+                        Surface(
+                            onClick = {
+                                val nextRate = nextTtsSpeechRate(ttsSpeechRate)
+                                onChangeTtsSpeechRate(nextRate)
+                                if (isSpeaking) {
+                                    ttsEngine?.stop()
+                                    speakCurrentStep(nextRate)
+                                }
+                            },
+                            color = if (kotlin.math.abs(ttsSpeechRate - 1.0f) > 0.05f) {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            },
+                            contentColor = if (kotlin.math.abs(ttsSpeechRate - 1.0f) > 0.05f) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            shape = CircleShape,
+                            modifier = Modifier.semantics {
+                                contentDescription = "Velocità lettura $rateLabel, tocca per cambiare"
+                            }
+                        ) {
+                            Text(
+                                text = rateLabel,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                             )
                         }
                     }

@@ -90,6 +90,7 @@ import io.github.adrianss31.foglia.data.ShoppingItem
 import io.github.adrianss31.foglia.data.buildAiRefinePrompt
 import io.github.adrianss31.foglia.data.buildPromptTemplate
 import io.github.adrianss31.foglia.data.computeAddToShoppingPreselection
+import io.github.adrianss31.foglia.data.computeKitchenStats
 import io.github.adrianss31.foglia.data.diagnoseLLMRecipeFailure
 import io.github.adrianss31.foglia.data.findDuplicateRecipeByTitle
 import io.github.adrianss31.foglia.data.formatExactIngredientLine
@@ -1596,6 +1597,145 @@ fun TonightSuggestionSheet(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary
                             )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun KitchenStatsSheet(
+    recipes: List<Recipe>,
+    onDismiss: () -> Unit,
+    onSelectRecipe: (String) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val stats = remember(recipes) { computeKitchenStats(recipes) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text("La tua cucina", style = MaterialTheme.typography.titleLarge)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                @Composable
+                fun StatTile(value: String, label: String, modifier: Modifier) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = modifier
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        }
+                    }
+                }
+                StatTile("${stats.totalCookedCount}", "Cotture", Modifier.weight(1f))
+                StatTile("${stats.triedCount}/${stats.totalActive}", "Provate", Modifier.weight(1f))
+                StatTile("${stats.neverCookedCount}", "Mai provate", Modifier.weight(1f))
+            }
+
+            if (stats.archivedCount > 0) {
+                Text(
+                    "Statistiche basate sulle ${stats.totalActive} ricette attive (${stats.archivedCount} in archivio escluse).",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (stats.totalCookedCount == 0) {
+                Text(
+                    "Non hai ancora segnato nessuna ricetta come cucinata. Completa una ricetta in Modalità Cucina o usa \"Ho cucinato questa ricetta\" dal dettaglio per iniziare lo storico.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            } else {
+                if (stats.topCooked.isNotEmpty()) {
+                    Text("Più cucinate", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    stats.topCooked.forEachIndexed { idx, r ->
+                        Surface(
+                            onClick = { onSelectRecipe(r.id) },
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "${idx + 1}. ${r.title}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    "${r.cookedCount}×",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(start = 8.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (stats.recentCooked.isNotEmpty()) {
+                    Text("Ultime cucinate", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    stats.recentCooked.forEach { r ->
+                        val dateLabel = formatLastCookedDate(r.lastCookedAt) ?: ""
+                        Surface(
+                            onClick = { onSelectRecipe(r.id) },
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    r.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    dateLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 8.dp)
+                                )
+                            }
                         }
                     }
                 }

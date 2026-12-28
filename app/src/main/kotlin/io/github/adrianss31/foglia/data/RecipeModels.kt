@@ -151,7 +151,8 @@ data class ActiveTimer(
     val recipeId: String? = null,
     val stepIndex: Int? = null,
     val stepTimerIndex: Int? = null,
-    val promptDismissed: Boolean = false
+    val promptDismissed: Boolean = false,
+    val originalSec: Int? = null
 )
 
 @Immutable
@@ -224,7 +225,120 @@ enum class LibrarySortOrder(val label: String) {
     RECENT("Più recenti"),
     NAME("Nome A–Z"),
     TIME("Tempo"),
-    LAST_COOKED("Ultime cucinate")
+    LAST_COOKED("Ultime cucinate"),
+    MOST_COOKED("Più cucinate")
+}
+
+@Immutable
+data class KitchenStats(
+    val totalActive: Int,
+    val archivedCount: Int,
+    val totalCookedCount: Int,
+    val triedCount: Int,
+    val neverCookedCount: Int,
+    val topCooked: List<Recipe>,
+    val recentCooked: List<Recipe>
+)
+
+fun computeKitchenStats(recipes: List<Recipe>): KitchenStats {
+    val active = recipes.filter { !it.archived }
+    val archivedCount = recipes.size - active.size
+    val tried = active.filter { it.cookedCount > 0 }
+    val totalCookedCount = active.sumOf { it.cookedCount.coerceAtLeast(0) }
+    val topCooked = tried
+        .sortedWith(
+            compareByDescending<Recipe> { it.cookedCount }
+                .thenByDescending { it.lastCookedAt ?: Long.MIN_VALUE }
+                .thenByDescending { it.createdAt }
+        )
+        .take(5)
+    val recentCooked = active
+        .filter { it.lastCookedAt != null }
+        .sortedByDescending { it.lastCookedAt ?: Long.MIN_VALUE }
+        .take(5)
+    return KitchenStats(
+        totalActive = active.size,
+        archivedCount = archivedCount,
+        totalCookedCount = totalCookedCount,
+        triedCount = tried.size,
+        neverCookedCount = (active.size - tried.size).coerceAtLeast(0),
+        topCooked = topCooked,
+        recentCooked = recentCooked
+    )
+}
+
+@Immutable
+@Serializable
+data class ShoppingFrequentItem(
+    val name: String,
+    val amount: Double? = null,
+    val maxAmount: Double? = null,
+    val unit: String = "",
+    val count: Int = 1,
+    val lastUsedAt: Long = 0L
+)
+
+fun recordFrequentShoppingItem(
+    history: List<ShoppingFrequentItem>,
+    item: ShoppingItem,
+    nowMs: Long = System.currentTimeMillis(),
+    maxSize: Int = 40
+): List<ShoppingFrequentItem> {
+    val key = normalizeForSearch(item.name)
+    if (key.isEmpty()) return history
+    val existingIdx = history.indexOfFirst { normalizeForSearch(it.name) == key }
+    val updated = if (existingIdx >= 0) {
+        val prev = history[existingIdx]
+        val merged = prev.copy(
+            name = item.name.trim().ifEmpty { prev.name },
+            amount = item.amount ?: prev.amount,
+            maxAmount = if (item.amount != null) item.maxAmount else prev.maxAmount,
+            unit = if (item.unit.isNotBlank() || item.amount != null) item.unit else prev.unit,
+            count = prev.count + 1,
+            lastUsedAt = maxOf(prev.lastUsedAt, nowMs)
+        )
+        history.toMutableList().apply { set(existingIdx, merged) }
+    } else {
+        history + ShoppingFrequentItem(
+            name = item.name.trim(),
+            amount = item.amount,
+            maxAmount = item.maxAmount,
+            unit = item.unit,
+            count = 1,
+            lastUsedAt = nowMs
+        )
+    }
+    return updated
+        .sortedWith(
+            compareByDescending<ShoppingFrequentItem> { it.count }
+                .thenByDescending { it.lastUsedAt }
+        )
+        .take(maxSize.coerceAtLeast(1))
+}
+
+fun suggestFrequentShoppingItems(
+    history: List<ShoppingFrequentItem>,
+    activeShoppingItems: List<ShoppingItem>,
+    query: String = "",
+    limit: Int = 8
+): List<ShoppingFrequentItem> {
+    if (history.isEmpty() || limit <= 0) return emptyList()
+    val activeNames = activeShoppingItems
+        .filter { !it.checked }
+        .mapTo(HashSet()) { normalizeForSearch(it.name) }
+    val normQuery = normalizeForSearch(query)
+    return history
+        .filter { freq ->
+            val key = normalizeForSearch(freq.name)
+            key.isNotEmpty() &&
+                key !in activeNames &&
+                (normQuery.isEmpty() || key.contains(normQuery))
+        }
+        .sortedWith(
+            compareByDescending<ShoppingFrequentItem> { it.count }
+                .thenByDescending { it.lastUsedAt }
+        )
+        .take(limit)
 }
 
 @Serializable
@@ -237,7 +351,9 @@ data class FogliaUserPrefs(
     val librarySortOrder: LibrarySortOrder = LibrarySortOrder.RECENT,
     val repeatExpiredTimerAlert: Boolean = true,
     val shoppingAisleOverrides: Map<String, ShoppingAisle> = emptyMap(),
-    val cookStepMap: Map<String, Int> = emptyMap()
+    val cookStepMap: Map<String, Int> = emptyMap(),
+    val ttsSpeechRate: Float = 1.0f,
+    val frequentShoppingItems: List<ShoppingFrequentItem> = emptyList()
 )
 
 fun stepIngredientKey(stepIndex: Int, ingIndex: Int): String = "$stepIndex:$ingIndex"
@@ -1417,6 +1533,41 @@ private fun preprocessLLMRawLines(raw: String): List<String> {
     return withoutFences
 }
 
+internal fun inferRecipeCategory(title: String, ingredients: List<Ingredient>): String {
+    val normTitle = normalizeForSearch(title)
+    val normIngs = normalizeForSearch(ingredients.joinToString(" ") { it.name })
+
+    // 1. Title-first inference (with culinary exceptions so compound dishes aren't misclassified)
+    val titleCategory = when {
+        Regex("""\b(?:smoothie|cocktail|frullat\w*|tisana|infuso|limonata|spritz|bevanda|milkshake|centrifugat\w*)\b""").containsMatchIn(normTitle) -> "Bevande"
+        Regex("""\b(?:torta\s+salat\w*|quiche|strudel\s+salat\w*)\b""").containsMatchIn(normTitle) -> "Piatti unici"
+        Regex("""\b(?:insalata\s+di\s+(?:pollo|riso|pasta|farro|tonno|quinoa|orzo|salmone|ceci|lenticchie))\b""").containsMatchIn(normTitle) -> "Piatti unici"
+        Regex("""\b(?:crema\s+(?:di\s+)?(?:mascarpone|pasticcer\w*|cioccolat\w*|limone|nocciol\w*|pistacchi\w*|caffe|vaniglia|inglese|catalana)|creme\s+brulee)\b""").containsMatchIn(normTitle) -> "Dolci"
+        Regex("""\b(?:zuppa|vellutata|minestra|minestrone|crema\s+di\s+|brodo|passato\s+di\s+|ribollita|pappa\s+al\s+pomodoro)\b""").containsMatchIn(normTitle) -> "Zuppe"
+        Regex("""\b(?:burger|hamburger|cheeseburger|bowl|poke|piatto\s+unico|wrap|piadina|cous\s*cous|focaccia|pizza|calzone|panzerott\w*|chili)\b""").containsMatchIn(normTitle) -> "Piatti unici"
+        Regex("""\b(?:pancake|porridge|granola|brioche|colazione|french\s+toast|muffin|cornett\w*|waffle)\b""").containsMatchIn(normTitle) -> "Colazioni"
+        Regex("""\b(?:torta|dolce|dolci|biscott\w*|cioccolat\w*|tiramisu|mousse|crostata|budino|cheesecake|panna\s+cotta|gelato|semifreddo|cannol\w*|brownie|plumcake|ciambell\w*|strudel|bab[a]?|profiterole)\b""").containsMatchIn(normTitle) -> "Dolci"
+        Regex("""\b(?:bruschett\w*|tartare|hummus|antipast\w*|crostin\w*|finger\s*food|carpaccio|polpettine|olive\s+ascolane|arancin\w*|suppl[i]?|caprese|pinzimonio)\b""").containsMatchIn(normTitle) -> "Antipasti"
+        Regex("""\b(?:insalata|patate\s+al\s+forno|verdure\s+grigliat\w*|contorn\w*|carote|zucchine\s+trifolat\w*|finocchi|spinaci\s+in\s+padella|peperonata|caponata|pure\s+di\s+patate)\b""").containsMatchIn(normTitle) -> "Contorni"
+        Regex("""\b(?:pasta|spaghett\w*|rigatoni|penne|fusilli|tagliatell\w*|fettuccin\w*|gnocchi|risotto|lasagn\w*|ravioli|tortellin\w*|orecchiett\w*|bucatini|paccheri|carbonara|amatriciana|cacio\s+e\s+pepe|pesto)\b""").containsMatchIn(normTitle) -> "Primi"
+        Regex("""\b(?:pollo|salmone|carne|pesce|bistecca|tacchino|manzo|maiale|orata|branzino|polpett\w*|arrosto|scaloppin\w*|cotolett\w*|spezzatino|frittata|omelette|uova\s+al|filetto\s+di|tonno\s+scottat\w*|gamber\w*|seppie|calamar\w*)\b""").containsMatchIn(normTitle) -> "Secondi"
+        else -> null
+    }
+    if (titleCategory != null) return titleCategory
+
+    // 2. Ingredient fallback only when title didn't identify a category (excludes ambiguous words like "dolce" from "paprika dolce")
+    return when {
+        Regex("""\b(?:smoothie|cocktail|tisana|infuso|limonata|spritz)\b""").containsMatchIn(normIngs) -> "Bevande"
+        Regex("""\b(?:pancake|porridge|granola|brioche|muffin)\b""").containsMatchIn(normIngs) -> "Colazioni"
+        Regex("""\b(?:cioccolat\w*|mascarpone|savoiard\w*|cacao\s+amaro|zucchero\s+a\s+velo|panna\s+montata|pasta\s+frolla|gocce\s+di\s+cioccolato)\b""").containsMatchIn(normIngs) -> "Dolci"
+        Regex("""\b(?:bruschett\w*|hummus|crostin\w*)\b""").containsMatchIn(normIngs) -> "Antipasti"
+        Regex("""\b(?:piadina|tortilla|cous\s*cous|quinoa)\b""").containsMatchIn(normIngs) -> "Piatti unici"
+        Regex("""\b(?:spaghett\w*|rigatoni|penne|fusilli|tagliatell\w*|gnocchi|riso\s+carnaroli|riso\s+arborio|pasta)\b""").containsMatchIn(normIngs) -> "Primi"
+        Regex("""\b(?:pollo|salmone|bistecca|tacchino|manzo|maiale|orata|branzino|polpett\w*|merluzzo|vitello|agnello)\b""").containsMatchIn(normIngs) -> "Secondi"
+        else -> "Primi"
+    }
+}
+
 fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
     val lines = preprocessLLMRawLines(raw)
     if (lines.size < 3) return null
@@ -1567,18 +1718,7 @@ fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
     }
     val steps = rawSteps.map { (line, stepNote) -> parseStepLine(line, ingredients, existingNote = stepNote) }
 
-    val titleAndIngLower = (title + " " + ingredients.joinToString(" ") { it.name }).lowercase()
-    val inferredCat = explicitCategory ?: when {
-        Regex("""smoothie|cocktail|frullat|tisana|infuso|limonata|spritz|bevanda""").containsMatchIn(titleAndIngLower) -> "Bevande"
-        Regex("""zuppa|vellutata|minestra|minestrone|crema di """).containsMatchIn(titleAndIngLower) -> "Zuppe"
-        Regex("""pancake|porridge|granola|brioche|colazione|french toast|muffin""").containsMatchIn(titleAndIngLower) -> "Colazioni"
-        Regex("""torta|dolce|biscott|cioccolat|tiramis|mousse|crostata|budino|cheesecake""").containsMatchIn(titleAndIngLower) -> "Dolci"
-        Regex("""bruschett|tartare|hummus|focaccia|antipast|crostin|finger""").containsMatchIn(titleAndIngLower) -> "Antipasti"
-        Regex("""insalata|patate al forno|verdure grigliat|contorn|carote|zucchine trifolate""").containsMatchIn(titleAndIngLower) -> "Contorni"
-        Regex("""bowl|poke|piatto unico|wrap|piadina|burger|cous\s*cous""").containsMatchIn(titleAndIngLower) -> "Piatti unici"
-        Regex("""pollo|salmone|carne|pesce|bistecca|tacchino|manzo|maiale|orata|branzino|polpette""").containsMatchIn(titleAndIngLower) -> "Secondi"
-        else -> "Primi"
-    }
+    val inferredCat = explicitCategory ?: inferRecipeCategory(title, ingredients)
 
     val recipe = Recipe(
         id = "llm_${System.currentTimeMillis()}",
@@ -1756,9 +1896,11 @@ fun canonicalShoppingUnit(unit: String): String {
     }
 }
 
+private val HOUSEHOLD_VOLUME_UNITS = setOf("cucchiai", "cucchiaini", "tazze")
+
 private fun unitMergeFamily(canonUnit: String): String = when (canonUnit) {
     "mg", "g", "kg" -> "mass"
-    "ml", "cl", "dl", "l" -> "volume"
+    "ml", "cl", "dl", "l", "cucchiai", "cucchiaini", "tazze" -> "volume"
     "", "pz" -> "count"
     else -> canonUnit
 }
@@ -1771,6 +1913,9 @@ private fun toFamilyBase(amount: Double?, canonUnit: String): Double? {
         "cl" -> amount * 10.0
         "dl" -> amount * 100.0
         "l" -> amount * 1000.0
+        "cucchiai" -> amount * 15.0
+        "cucchiaini" -> amount * 5.0
+        "tazze" -> amount * 240.0
         else -> amount
     }
 }
@@ -1801,6 +1946,7 @@ private fun formatMergedUnitAndAmounts(
     val displayUnit = when {
         fallbackUnit == "cucchiai" && baseAmount != null && abs(baseAmount - 1.0) < 0.01 && baseMax == null -> "cucchiaio"
         fallbackUnit == "cucchiaini" && baseAmount != null && abs(baseAmount - 1.0) < 0.01 && baseMax == null -> "cucchiaino"
+        fallbackUnit == "tazze" && baseAmount != null && abs(baseAmount - 1.0) < 0.01 && baseMax == null -> "tazza"
         fallbackUnit == "spicchi" && baseAmount != null && abs(baseAmount - 1.0) < 0.01 && baseMax == null -> "spicchio"
         fallbackUnit == "filetti" && baseAmount != null && abs(baseAmount - 1.0) < 0.01 && baseMax == null -> "filetto"
         else -> fallbackUnit
@@ -1844,11 +1990,20 @@ fun mergeShoppingItems(existing: List<ShoppingItem>, incoming: List<ShoppingItem
             }
             // Case B: existing is q.b. and incoming has a real quantity -> upgrade to quantified item
             val effectivePrevCanon = if (prevCanon == "q.b.") incomingCanon else prevCanon
-            val family = unitMergeFamily(effectivePrevCanon)
-            val prevAmt = if (prevCanon == "q.b.") null else toFamilyBase(prev.amount, prevCanon)
-            val prevMax = if (prevCanon == "q.b.") null else toFamilyBase(prev.maxAmount, prevCanon)
-            val incAmt = toFamilyBase(item.amount, incomingCanon)
-            val incMax = toFamilyBase(item.maxAmount, incomingCanon)
+            val preserveSameHouseholdUnit = effectivePrevCanon == incomingCanon && incomingCanon in HOUSEHOLD_VOLUME_UNITS
+            val family = if (preserveSameHouseholdUnit) incomingCanon else unitMergeFamily(effectivePrevCanon)
+            val prevAmt = when {
+                prevCanon == "q.b." -> null
+                preserveSameHouseholdUnit -> prev.amount
+                else -> toFamilyBase(prev.amount, prevCanon)
+            }
+            val prevMax = when {
+                prevCanon == "q.b." -> null
+                preserveSameHouseholdUnit -> prev.maxAmount
+                else -> toFamilyBase(prev.maxAmount, prevCanon)
+            }
+            val incAmt = if (preserveSameHouseholdUnit) item.amount else toFamilyBase(item.amount, incomingCanon)
+            val incMax = if (preserveSameHouseholdUnit) item.maxAmount else toFamilyBase(item.maxAmount, incomingCanon)
 
             val mergedBaseAmount = when {
                 prevAmt != null && incAmt != null -> prevAmt + incAmt
@@ -1877,9 +2032,10 @@ fun mergeShoppingItems(existing: List<ShoppingItem>, incoming: List<ShoppingItem
                 recipeTitles = mergedTitles
             )
         } else {
-            val family = unitMergeFamily(incomingCanon)
-            val baseAmt = toFamilyBase(item.amount, incomingCanon)
-            val baseMax = toFamilyBase(item.maxAmount, incomingCanon)
+            val preserveHousehold = incomingCanon in HOUSEHOLD_VOLUME_UNITS
+            val family = if (preserveHousehold) incomingCanon else unitMergeFamily(incomingCanon)
+            val baseAmt = if (preserveHousehold) item.amount else toFamilyBase(item.amount, incomingCanon)
+            val baseMax = if (preserveHousehold) item.maxAmount else toFamilyBase(item.maxAmount, incomingCanon)
             val (finalAmount, finalMax, finalUnit) = formatMergedUnitAndAmounts(
                 baseAmt,
                 baseMax,

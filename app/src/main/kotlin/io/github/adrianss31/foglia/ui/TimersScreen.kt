@@ -62,6 +62,7 @@ fun TimersScreen(
     onStartCustomTimer: (Int, String) -> Unit,
     onToggle: (String) -> Unit,
     onAddMinute: (String) -> Unit,
+    onRestart: (String) -> Unit = {},
     onRemove: (String) -> Unit,
     onOpenTimerRecipe: (String, Int) -> Unit
 ) {
@@ -220,12 +221,21 @@ fun TimersScreen(
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilledTonalButton(
-                                onClick = { onToggle(t.id) },
-                                enabled = !t.finished,
+                                onClick = {
+                                    if (t.finished) onRestart(t.id) else onToggle(t.id)
+                                },
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(12.dp)
                             ) {
-                                Text(if (t.running) "Pausa" else "Riprendi")
+                                Text(
+                                    text = when {
+                                        t.finished -> "Ripeti · ${formatClock(t.originalSec ?: t.totalSec)}"
+                                        t.running -> "Pausa"
+                                        else -> "Riprendi"
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                             FilledTonalButton(
                                 onClick = { onAddMinute(t.id) },
@@ -252,9 +262,12 @@ private fun CustomTimerDialog(
     var secsText by remember { mutableStateOf("0") }
     var labelText by remember { mutableStateOf("") }
 
-    val mins = minsText.toIntOrNull()?.coerceIn(0, 360) ?: 0
-    val secs = secsText.toIntOrNull()?.coerceIn(0, 59) ?: 0
-    val totalSec = mins * 60 + secs
+    val rawMins = minsText.toIntOrNull() ?: 0
+    val rawSecs = secsText.toIntOrNull() ?: 0
+    val minsError = rawMins > 360
+    val secsError = rawSecs > 59
+    val totalSec = rawMins * 60 + rawSecs
+    val isValid = !minsError && !secsError && totalSec > 0
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -266,6 +279,10 @@ private fun CustomTimerDialog(
                         value = minsText,
                         onValueChange = { minsText = it.filter(Char::isDigit).take(3) },
                         label = { Text("Minuti") },
+                        isError = minsError,
+                        supportingText = if (minsError) {
+                            { Text("Max 360 min") }
+                        } else null,
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.weight(1f),
@@ -275,12 +292,25 @@ private fun CustomTimerDialog(
                         value = secsText,
                         onValueChange = { secsText = it.filter(Char::isDigit).take(2) },
                         label = { Text("Secondi") },
+                        isError = secsError,
+                        supportingText = if (secsError) {
+                            { Text("Max 59 sec") }
+                        } else null,
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp)
                     )
                 }
+                Text(
+                    text = when {
+                        minsError || secsError -> "Correggi minuti (0–360) o secondi (0–59)"
+                        totalSec > 0 -> "Durata: ${formatClock(totalSec)}"
+                        else -> "Inserisci una durata maggiore di 0"
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (minsError || secsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                )
                 OutlinedTextField(
                     value = labelText,
                     onValueChange = { labelText = it },
@@ -298,7 +328,7 @@ private fun CustomTimerDialog(
                     val label = labelText.trim().ifEmpty { "Timer ${formatClock(totalSec)}" }
                     onStart(totalSec, label)
                 },
-                enabled = totalSec > 0
+                enabled = isValid
             ) {
                 Text("Avvia", fontWeight = FontWeight.Bold)
             }

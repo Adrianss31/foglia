@@ -1,8 +1,10 @@
 package io.github.adrianss31.foglia.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
@@ -77,6 +79,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.adrianss31.foglia.data.Ingredient
 import io.github.adrianss31.foglia.data.ShoppingAisle
+import io.github.adrianss31.foglia.data.ShoppingFrequentItem
 import io.github.adrianss31.foglia.data.ShoppingGroupMode
 import io.github.adrianss31.foglia.data.ShoppingItem
 import io.github.adrianss31.foglia.data.formatExactIngredientLine
@@ -84,14 +87,19 @@ import io.github.adrianss31.foglia.data.formatIngredientQuantity
 import io.github.adrianss31.foglia.data.inferShoppingAisle
 import io.github.adrianss31.foglia.data.normalizeAisleOverrideKey
 import io.github.adrianss31.foglia.data.resolveShoppingAisle
+import io.github.adrianss31.foglia.data.suggestFrequentShoppingItems
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ShoppingListScreen(
     items: List<ShoppingItem>,
     aisleOverrides: Map<String, ShoppingAisle> = emptyMap(),
+    frequentItems: List<ShoppingFrequentItem> = emptyList(),
     listState: LazyListState = rememberLazyListState(),
     contentPadding: PaddingValues,
     onAddManualItem: (String) -> Unit,
+    onAddFrequentItem: (ShoppingFrequentItem) -> Unit = {},
+    onRemoveFrequentItem: (String) -> Unit = {},
     onUpdateItem: (String, String) -> Unit = { _, _ -> },
     onToggleItem: (String) -> Unit,
     onRemoveItem: (String) -> Unit,
@@ -226,6 +234,71 @@ fun ShoppingListScreen(
                 modifier = Modifier.size(50.dp)
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = "Aggiungi voce")
+            }
+        }
+
+        val frequentSuggestions = remember(frequentItems, items, manualInput) {
+            suggestFrequentShoppingItems(frequentItems, items, manualInput, limit = 8)
+        }
+        if (frequentSuggestions.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "Frequenti:",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                frequentSuggestions.forEach { freq ->
+                    val qty = formatIngredientQuantity(
+                        Ingredient(amount = freq.amount, unit = freq.unit, name = freq.name, maxAmount = freq.maxAmount),
+                        1.0
+                    )
+                    val chipLabel = if (qty.isNotBlank()) "$qty ${freq.name}" else freq.name
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .combinedClickable(
+                                onClick = {
+                                    onAddFrequentItem(freq)
+                                    if (manualInput.isNotBlank()) manualInput = ""
+                                },
+                                onLongClick = { onRemoveFrequentItem(freq.name) }
+                            )
+                            .semantics {
+                                contentDescription = "Aggiungi $chipLabel, tieni premuto per rimuovere dai frequenti"
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = chipLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
             }
         }
 

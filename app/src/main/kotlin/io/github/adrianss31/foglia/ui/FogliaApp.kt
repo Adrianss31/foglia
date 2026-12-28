@@ -100,7 +100,9 @@ fun FogliaApp(
     val checkedStepMap by viewModel.checkedStepIngs.collectAsState()
     val shoppingItems by viewModel.shoppingItems.collectAsState()
     val shoppingAisleOverrides by viewModel.shoppingAisleOverrides.collectAsState()
+    val frequentShoppingItems by viewModel.frequentShoppingItems.collectAsState()
     val cookStepMap by viewModel.cookStepMap.collectAsState()
+    val ttsSpeechRate by viewModel.ttsSpeechRate.collectAsState()
     val gridMode by viewModel.libraryGridMode.collectAsState()
     val sortOrder by viewModel.librarySortOrder.collectAsState()
     val repeatTimerAlert by viewModel.repeatExpiredTimerAlert.collectAsState()
@@ -143,6 +145,8 @@ fun FogliaApp(
     var showAiRefineSheet by rememberSaveable { mutableStateOf(false) }
     var showAddToShoppingSheet by rememberSaveable { mutableStateOf(false) }
     var showTonightSheet by rememberSaveable { mutableStateOf(false) }
+    var showKitchenStatsSheet by rememberSaveable { mutableStateOf(false) }
+    var showArchived by rememberSaveable { mutableStateOf(false) }
 
     // Hoisted scroll states so positions survive navigation between screens & tabs (#119)
     val libraryListState = rememberLazyListState()
@@ -337,6 +341,7 @@ fun FogliaApp(
                     NavigationBarItem(
                         selected = currentScreen == AppScreen.LIBRARY && activeTab != "favorites",
                         onClick = {
+                            showArchived = false
                             activeTab = "library"
                             currentScreen = AppScreen.LIBRARY
                         },
@@ -402,6 +407,7 @@ fun FogliaApp(
                     NavigationRailItem(
                         selected = currentScreen == AppScreen.LIBRARY && activeTab != "favorites",
                         onClick = {
+                            showArchived = false
                             activeTab = "library"
                             currentScreen = AppScreen.LIBRARY
                         },
@@ -468,6 +474,12 @@ fun FogliaApp(
                         recipes = recipes,
                         timersFlow = viewModel.timers,
                         onlyFavorites = activeTab == "favorites",
+                        showArchived = showArchived,
+                        onShowArchivedChange = { showArchived = it },
+                        onOpenArchiveFromFavorites = {
+                            activeTab = "library"
+                            showArchived = true
+                        },
                         isDark = isDark,
                         gridMode = gridMode,
                         sortOrder = sortOrder,
@@ -480,6 +492,7 @@ fun FogliaApp(
                         onToggleRepeatTimerAlert = viewModel::toggleRepeatExpiredTimerAlert,
                         onToggleGridMode = { viewModel.toggleLibraryGridMode() },
                         onChangeSortOrder = viewModel::setLibrarySortOrder,
+                        onOpenKitchenStats = { showKitchenStatsSheet = true },
                         onExportBackup = { exportLauncher.launch("foglia-ricette-backup.json") },
                         onImportBackup = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
                         onResetToSampleRecipes = viewModel::resetToSampleRecipes,
@@ -493,6 +506,10 @@ fun FogliaApp(
                             currentScreen = AppScreen.TIMERS
                         },
                         onToggleArchive = viewModel::toggleArchived,
+                        onBatchSetArchived = viewModel::batchSetArchived,
+                        onBatchSetFavorite = viewModel::batchSetFavorite,
+                        onBatchAddToShopping = viewModel::batchAddToShopping,
+                        onBatchDelete = viewModel::batchDeleteRecipes,
                         onOpenRecipe = { id ->
                             currentRecipeId = id
                             currentScreen = AppScreen.DETAIL
@@ -502,9 +519,12 @@ fun FogliaApp(
                     AppScreen.SHOPPING -> ShoppingListScreen(
                         items = shoppingItems,
                         aisleOverrides = shoppingAisleOverrides,
+                        frequentItems = frequentShoppingItems,
                         listState = shoppingListState,
                         contentPadding = innerPadding,
                         onAddManualItem = viewModel::addManualShoppingItem,
+                        onAddFrequentItem = viewModel::addFrequentShoppingItem,
+                        onRemoveFrequentItem = viewModel::removeFrequentShoppingItem,
                         onUpdateItem = viewModel::updateShoppingItem,
                         onToggleItem = viewModel::toggleShoppingItem,
                         onRemoveItem = viewModel::removeShoppingItem,
@@ -527,6 +547,7 @@ fun FogliaApp(
                         },
                         onToggle = viewModel::toggleTimer,
                         onAddMinute = viewModel::addMinuteToTimer,
+                        onRestart = viewModel::restartTimer,
                         onRemove = viewModel::removeTimer,
                         onOpenTimerRecipe = { recipeId, stepIdx ->
                             if (recipes.any { it.id == recipeId }) {
@@ -560,6 +581,14 @@ fun FogliaApp(
                                 }
                             },
                             onOpenShare = { showShareSheet = true },
+                            onPrintRecipe = { includeNotes ->
+                                printRecipeDocument(
+                                    context = context,
+                                    recipe = activeRecipe,
+                                    currentServings = servingsMap[activeRecipe.id] ?: activeRecipe.baseServings,
+                                    includeNotes = includeNotes
+                                )
+                            },
                             onOpenAiRefine = { showAiRefineSheet = true },
                             onOpenAddToShopping = { showAddToShoppingSheet = true },
                             onMarkCooked = {
@@ -603,6 +632,8 @@ fun FogliaApp(
                             currentServings = servingsMap[activeRecipe.id] ?: activeRecipe.baseServings,
                             checkedIndices = checkedMap[activeRecipe.id] ?: emptySet(),
                             checkedStepKeys = checkedStepMap[activeRecipe.id] ?: emptySet(),
+                            ttsSpeechRate = ttsSpeechRate,
+                            onChangeTtsSpeechRate = viewModel::setTtsSpeechRate,
                             timersFlow = viewModel.timers,
                             volumeStepEvents = viewModel.volumeStepEvents,
                             onStepChanged = { stepIdx ->
@@ -782,6 +813,18 @@ fun FogliaApp(
             onDismiss = { showTonightSheet = false },
             onSelectRecipe = { id ->
                 showTonightSheet = false
+                currentRecipeId = id
+                currentScreen = AppScreen.DETAIL
+            }
+        )
+    }
+
+    if (showKitchenStatsSheet) {
+        KitchenStatsSheet(
+            recipes = recipes,
+            onDismiss = { showKitchenStatsSheet = false },
+            onSelectRecipe = { id ->
+                showKitchenStatsSheet = false
                 currentRecipeId = id
                 currentScreen = AppScreen.DETAIL
             }

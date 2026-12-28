@@ -42,6 +42,7 @@ import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Restaurant
 import androidx.compose.material.icons.rounded.RestartAlt
@@ -106,6 +107,7 @@ fun RecipeDetailScreen(
     onOpenEdit: () -> Unit,
     onDuplicate: () -> Unit,
     onOpenShare: () -> Unit,
+    onPrintRecipe: (Boolean) -> Unit = {},
     onOpenAiRefine: () -> Unit,
     onOpenAddToShopping: () -> Unit,
     onMarkCooked: () -> Unit,
@@ -126,8 +128,34 @@ fun RecipeDetailScreen(
     var showOverflow by remember { mutableStateOf(false) }
     var showFullscreenPhoto by remember { mutableStateOf(false) }
     var showServingsPicker by remember { mutableStateOf(false) }
+    var showPrintNotesDialog by remember { mutableStateOf(false) }
+    val hasAnyNotes = remember(recipe) { recipe.note.isNotBlank() || recipe.steps.any { it.note.isNotBlank() } }
     val lastCookedLabel = remember(recipe.lastCookedAt) { formatLastCookedDate(recipe.lastCookedAt) }
     val hasProgress = currentServings != recipe.baseServings || checkedIndices.isNotEmpty()
+
+    if (showPrintNotesDialog) {
+        AlertDialog(
+            onDismissRequest = { showPrintNotesDialog = false },
+            title = { Text("Stampa o salva PDF") },
+            text = { Text("Vuoi includere anche i tuoi appunti personali nella versione stampata?") },
+            confirmButton = {
+                Button(onClick = {
+                    showPrintNotesDialog = false
+                    onPrintRecipe(true)
+                }) {
+                    Text("Con appunti")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showPrintNotesDialog = false
+                    onPrintRecipe(false)
+                }) {
+                    Text("Solo ricetta")
+                }
+            }
+        )
+    }
 
     if (showFullscreenPhoto && recipe.photo != null) {
         Dialog(
@@ -210,6 +238,18 @@ fun RecipeDetailScreen(
                                 }
                             )
                             DropdownMenuItem(
+                                text = { Text("Stampa / PDF") },
+                                leadingIcon = { Icon(Icons.Rounded.Print, contentDescription = null) },
+                                onClick = {
+                                    showOverflow = false
+                                    if (hasAnyNotes) {
+                                        showPrintNotesDialog = true
+                                    } else {
+                                        onPrintRecipe(false)
+                                    }
+                                }
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Chiedi variante all'AI") },
                                 leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
                                 onClick = {
@@ -275,6 +315,39 @@ fun RecipeDetailScreen(
                     .verticalScroll(scrollState)
                     .padding(horizontal = 20.dp)
             ) {
+                if (recipe.archived) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.Archive, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Text(
+                                    "Ricetta archiviata",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            TextButton(onClick = onToggleArchive) {
+                                Text("Ripristina", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+
                 // Hero Photo Slot or Quiet Add Photo Bar
                 if (recipe.photo != null) {
                     Box(
@@ -370,15 +443,15 @@ fun RecipeDetailScreen(
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        val cookedText = if (lastCookedLabel != null) {
-                            "Cucinata il $lastCookedLabel (${recipe.cookedCount}×)"
-                        } else {
-                            "Mai cucinata"
+                        val cookedText = when {
+                            lastCookedLabel != null -> "Cucinata il $lastCookedLabel (${recipe.cookedCount}×)"
+                            recipe.cookedCount > 0 -> "Cucinata ${recipe.cookedCount}×"
+                            else -> "Mai cucinata"
                         }
                         Text(
                             cookedText,
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (lastCookedLabel != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (lastCookedLabel != null || recipe.cookedCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Row(

@@ -14,6 +14,7 @@ import io.github.adrianss31.foglia.data.LibrarySortOrder
 import io.github.adrianss31.foglia.data.MAX_SERVINGS
 import io.github.adrianss31.foglia.data.Recipe
 import io.github.adrianss31.foglia.data.ShoppingAisle
+import io.github.adrianss31.foglia.data.ShoppingFrequentItem
 import io.github.adrianss31.foglia.data.ShoppingItem
 import io.github.adrianss31.foglia.data.computeAdjustedServings
 import io.github.adrianss31.foglia.data.createRecipeCopy
@@ -22,7 +23,9 @@ import io.github.adrianss31.foglia.data.formatDurationShort
 import io.github.adrianss31.foglia.data.mergeBackupRecipes
 import io.github.adrianss31.foglia.data.mergeShoppingItems
 import io.github.adrianss31.foglia.data.normalizeAisleOverrideKey
+import io.github.adrianss31.foglia.data.normalizeForSearch
 import io.github.adrianss31.foglia.data.parseManualShoppingItem
+import io.github.adrianss31.foglia.data.recordFrequentShoppingItem
 import io.github.adrianss31.foglia.data.reinsertRecipeSurgically
 import io.github.adrianss31.foglia.data.reinsertShoppingItemsSurgically
 import io.github.adrianss31.foglia.data.remapCheckedIngredientsAfterEdit
@@ -132,6 +135,12 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     private val _cookStepMap = MutableStateFlow<Map<String, Int>>(emptyMap())
     val cookStepMap: StateFlow<Map<String, Int>> = _cookStepMap.asStateFlow()
 
+    private val _ttsSpeechRate = MutableStateFlow(1.0f)
+    val ttsSpeechRate: StateFlow<Float> = _ttsSpeechRate.asStateFlow()
+
+    private val _frequentShoppingItems = MutableStateFlow<List<ShoppingFrequentItem>>(emptyList())
+    val frequentShoppingItems: StateFlow<List<ShoppingFrequentItem>> = _frequentShoppingItems.asStateFlow()
+
     private val _shoppingItems = MutableStateFlow<List<ShoppingItem>>(emptyList())
     val shoppingItems: StateFlow<List<ShoppingItem>> = _shoppingItems.asStateFlow()
 
@@ -186,6 +195,8 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         _repeatExpiredTimerAlert.value = initialPrefs.repeatExpiredTimerAlert
         _shoppingAisleOverrides.value = initialPrefs.shoppingAisleOverrides
         _cookStepMap.value = initialPrefs.cookStepMap
+        _ttsSpeechRate.value = initialPrefs.ttsSpeechRate.coerceIn(0.5f, 2.0f)
+        _frequentShoppingItems.value = initialPrefs.frequentShoppingItems
         _shoppingItems.value = repo.loadShoppingListSync()
 
         viewModelScope.launch {
@@ -225,7 +236,9 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
             librarySortOrder = _librarySortOrder.value,
             repeatExpiredTimerAlert = _repeatExpiredTimerAlert.value,
             shoppingAisleOverrides = _shoppingAisleOverrides.value,
-            cookStepMap = _cookStepMap.value
+            cookStepMap = _cookStepMap.value,
+            ttsSpeechRate = _ttsSpeechRate.value,
+            frequentShoppingItems = _frequentShoppingItems.value
         )
         viewModelScope.launch {
             prefsSaveMutex.withLock {
@@ -360,6 +373,165 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     fun setLibrarySortOrder(order: LibrarySortOrder) {
         _librarySortOrder.value = order
         persistPrefs()
+    }
+
+    fun setTtsSpeechRate(rate: Float) {
+        val clamped = rate.coerceIn(0.5f, 2.0f)
+        if (_ttsSpeechRate.value == clamped) return
+        _ttsSpeechRate.value = clamped
+        persistPrefs()
+    }
+
+    fun batchSetArchived(ids: Set<String>, archived: Boolean) {
+        if (ids.isEmpty()) return
+        val previous = _recipes.value
+        val affected = previous.filter { it.id in ids && it.archived != archived }
+        if (affected.isEmpty()) return
+        val affectedIds = affected.mapTo(HashSet()) { it.id }
+        val next = previous.map { r -> if (r.id in affectedIds) r.copy(archived = archived) else r }
+        persistRecipes(next) {
+            val count = affectedIds.size
+            val msg = if (archived) {
+                if (count == 1) "1 ricetta archiviata" else "$count ricette archiviate"
+            } else {
+                if (count == 1) "1 ricetta ripristinata" else "$count ricette ripristinate"
+            }
+            showSnackbar(
+                msg = msg,
+                actionLabel = "Annulla",
+                onAction = {
+                    val reverted = _recipes.value.map { r ->
+                        if (r.id in affectedIds) r.copy(archived = !archived) else r
+                    }
+                    persistRecipes(reverted)
+                }
+            )
+        }
+    }
+
+    fun batchSetFavorite(ids: Set<String>, favorite: Boolean) {
+        if (ids.isEmpty()) return
+        val previous = _recipes.value
+        val affected = previous.filter { it.id in ids && it.favorite != favorite }
+        if (affected.isEmpty()) return
+        val affectedIds = affected.mapTo(HashSet()) { it.id }
+        val next = previous.map { r -> if (r.id in affectedIds) r.copy(favorite = favorite) else r }
+        persistRecipes(next) {
+            val count = affectedIds.size
+            val msg = if (favorite) {
+                if (count == 1) "1 ricetta aggiunta alle preferite" else "$count ricette aggiunte alle preferite"
+            } else {
+                if (count == 1) "1 ricetta rimossa dalle preferite" else "$count ricette rimosse dalle preferite"
+            }
+            showSnackbar(
+                msg = msg,
+                actionLabel = "Annulla",
+                onAction = {
+                    val reverted = _recipes.value.map { r ->
+                        if (r.id in affectedIds) r.copy(favorite = !favorite) else r
+                    }
+                    persistRecipes(reverted)
+                }
+            )
+        }
+    }
+
+    fun batchAddToShopping(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        val targets = _recipes.value.filter { it.id in ids }
+        if (targets.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val incoming = mutableListOf<ShoppingItem>()
+        var seq = 0
+        for (recipe in targets) {
+            val servings = _servingsMap.value[recipe.id] ?: recipe.baseServings
+            val factor = servings.toDouble() / recipe.baseServings.coerceAtLeast(1)
+            recipe.ingredients.forEach { ing ->
+                incoming += ShoppingItem(
+                    id = "shop_${now}_${seq++}_${(100..999).random()}",
+                    name = ing.name,
+                    amount = ing.amount?.let { it * factor },
+                    maxAmount = ing.maxAmount?.let { it * factor },
+                    unit = ing.unit,
+                    checked = false,
+                    recipeTitle = recipe.title
+                )
+            }
+        }
+        if (incoming.isEmpty()) return
+        val previous = _shoppingItems.value
+        val merged = mergeShoppingItems(previous, incoming)
+        val reopened = findReopenedCheckedShoppingItems(previous, merged)
+        persistShopping(merged) {
+            val baseMsg = if (targets.size == 1) {
+                "Ingredienti di 1 ricetta aggiunti alla spesa"
+            } else {
+                "Ingredienti di ${targets.size} ricette aggiunti alla spesa"
+            }
+            val msg = if (reopened.isNotEmpty()) {
+                val preview = reopened.take(2).joinToString(", ")
+                val extra = if (reopened.size > 2) " (+${reopened.size - 2})" else ""
+                "$baseMsg · ricontrolla nel carrello: $preview$extra"
+            } else {
+                baseMsg
+            }
+            showSnackbar(
+                msg = msg,
+                actionLabel = "Annulla",
+                onAction = { persistShopping(previous) }
+            )
+        }
+    }
+
+    fun batchDeleteRecipes(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        val previousList = _recipes.value
+        val removedWithIndex = previousList.mapIndexedNotNull { idx, r ->
+            if (r.id in ids) idx to r else null
+        }
+        if (removedWithIndex.isEmpty()) return
+        val removedIds = removedWithIndex.mapTo(HashSet()) { it.second.id }
+        val prevServings = _servingsMap.value.filterKeys { it in removedIds }
+        val prevChecked = _checkedIngs.value.filterKeys { it in removedIds }
+        val prevCheckedSteps = _checkedStepIngs.value.filterKeys { it in removedIds }
+        val prevCookSteps = _cookStepMap.value.filterKeys { it in removedIds }
+
+        persistRecipes(previousList.filterNot { it.id in removedIds })
+        _servingsMap.update { it - removedIds }
+        _checkedIngs.update { it - removedIds }
+        _checkedStepIngs.update { it - removedIds }
+        _cookStepMap.update { it - removedIds }
+        persistPrefs()
+
+        val count = removedIds.size
+        val msg = if (count == 1) "Eliminata: ${removedWithIndex.first().second.title}" else "Eliminate $count ricette"
+        showSnackbar(
+            msg = msg,
+            actionLabel = "Annulla",
+            onAction = {
+                var restored = _recipes.value
+                for ((origIdx, recipe) in removedWithIndex) {
+                    restored = reinsertRecipeSurgically(restored, recipe, origIdx)
+                }
+                persistRecipes(restored)
+                if (prevServings.isNotEmpty()) _servingsMap.update { it + prevServings }
+                if (prevChecked.isNotEmpty()) _checkedIngs.update { it + prevChecked }
+                if (prevCheckedSteps.isNotEmpty()) _checkedStepIngs.update { it + prevCheckedSteps }
+                if (prevCookSteps.isNotEmpty()) _cookStepMap.update { it + prevCookSteps }
+                persistPrefs()
+            },
+            onDismissed = {
+                val activeRefs = _recipes.value.mapNotNull { it.photo }.toSet()
+                val candidatePhotos = removedWithIndex.mapNotNull { it.second.photo }.distinct()
+                if (candidatePhotos.isNotEmpty()) {
+                    viewModelScope.launch {
+                        candidatePhotos.forEach { photo ->
+                            repo.deleteManagedPhotoIfUnused(photo, activeRefs)
+                        }
+                    }
+                }
+            }
+        )
     }
 
     fun addRecipe(recipe: Recipe) {
@@ -737,6 +909,8 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         val previous = _shoppingItems.value
         val merged = mergeShoppingItems(previous, listOf(item))
         val reopened = findReopenedCheckedShoppingItems(previous, merged)
+        _frequentShoppingItems.update { recordFrequentShoppingItem(it, item) }
+        persistPrefs()
         persistShopping(merged) {
             val msg = if (reopened.isNotEmpty()) {
                 "${item.name}: quantità aggiornata, ricontrolla nel carrello"
@@ -745,6 +919,42 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
             }
             showSnackbar(msg)
         }
+    }
+
+    fun addFrequentShoppingItem(freq: ShoppingFrequentItem) {
+        val now = System.currentTimeMillis()
+        val item = ShoppingItem(
+            id = "manual_${now}_${(100..999).random()}",
+            name = freq.name,
+            amount = freq.amount,
+            maxAmount = freq.maxAmount,
+            unit = freq.unit,
+            checked = false,
+            recipeTitle = null
+        )
+        val previous = _shoppingItems.value
+        val merged = mergeShoppingItems(previous, listOf(item))
+        val reopened = findReopenedCheckedShoppingItems(previous, merged)
+        _frequentShoppingItems.update { recordFrequentShoppingItem(it, item, now) }
+        persistPrefs()
+        persistShopping(merged) {
+            val msg = if (reopened.isNotEmpty()) {
+                "${item.name}: quantità aggiornata, ricontrolla nel carrello"
+            } else {
+                "Aggiunto: ${item.name}"
+            }
+            showSnackbar(msg)
+        }
+    }
+
+    fun removeFrequentShoppingItem(name: String) {
+        val key = normalizeForSearch(name)
+        if (key.isEmpty()) return
+        val next = _frequentShoppingItems.value.filterNot { normalizeForSearch(it.name) == key }
+        if (next.size == _frequentShoppingItems.value.size) return
+        _frequentShoppingItems.value = next
+        persistPrefs()
+        showSnackbar("Rimosso dai frequenti: $name")
     }
 
     fun toggleShoppingItem(id: String) {
@@ -841,6 +1051,10 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun addMinuteToTimer(id: String) {
         TimerManager.addMinute(appCtx, id)
+    }
+
+    fun restartTimer(id: String) {
+        TimerManager.restartTimer(appCtx, id)
     }
 
     fun removeTimer(id: String) {

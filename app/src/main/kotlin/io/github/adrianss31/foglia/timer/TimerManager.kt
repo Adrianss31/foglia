@@ -95,7 +95,8 @@ object TimerManager {
             recipeId = recipeId,
             stepIndex = stepIndex,
             stepTimerIndex = stepTimerIndex,
-            promptDismissed = false
+            promptDismissed = false,
+            originalSec = safeSec
         )
         _timers.update { listOf(timer) + it }
         persist()
@@ -164,6 +165,33 @@ object TimerManager {
             putExtra(TimerService.EXTRA_TIMER_ID, id)
         }
         runCatching { context.applicationContext.startService(intent) }
+    }
+
+    internal fun applyRestartTimer(t: ActiveTimer, now: Long): ActiveTimer {
+        val baseDuration = (t.originalSec ?: t.totalSec).coerceAtLeast(1)
+        return t.copy(
+            totalSec = baseDuration,
+            remainingSec = baseDuration,
+            running = true,
+            finished = false,
+            endAtEpochMs = now + baseDuration * 1000L,
+            promptDismissed = false,
+            originalSec = baseDuration
+        )
+    }
+
+    fun restartTimer(context: Context, id: String) {
+        ensureInitialized(context)
+        val wasFinished = _timers.value.any { it.id == id && it.finished }
+        val now = System.currentTimeMillis()
+        _timers.update { list ->
+            list.map { t -> if (t.id == id) applyRestartTimer(t, now) else t }
+        }
+        persist()
+        syncService(context.applicationContext)
+        if (wasFinished) {
+            sendDismissAlertToService(context, id)
+        }
     }
 
     fun addMinute(context: Context, id: String) {
