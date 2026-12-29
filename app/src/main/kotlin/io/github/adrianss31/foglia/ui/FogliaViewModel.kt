@@ -1,9 +1,15 @@
 package io.github.adrianss31.foglia.ui
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.adrianss31.foglia.MainActivity
+import io.github.adrianss31.foglia.R
 import io.github.adrianss31.foglia.data.ActiveTimer
 import io.github.adrianss31.foglia.data.AtomicJsonStorage
 import io.github.adrianss31.foglia.data.BackupImportMode
@@ -29,6 +35,7 @@ import io.github.adrianss31.foglia.data.recordFrequentShoppingItem
 import io.github.adrianss31.foglia.data.reinsertRecipeSurgically
 import io.github.adrianss31.foglia.data.reinsertShoppingItemsSurgically
 import io.github.adrianss31.foglia.data.remapCheckedIngredientsAfterEdit
+import io.github.adrianss31.foglia.data.resolveResumeCookShortcutTarget
 import io.github.adrianss31.foglia.data.restoreRecipeCookedStats
 import io.github.adrianss31.foglia.data.toggleStepIngredientState
 import io.github.adrianss31.foglia.data.undoBackupImportSurgically
@@ -95,7 +102,8 @@ data class PendingBackupImport(
 data class TimerDeepLink(
     val id: Long = System.nanoTime(),
     val recipeId: String?,
-    val stepIndex: Int?
+    val stepIndex: Int?,
+    val isCookSession: Boolean = false
 )
 
 class FogliaViewModel(application: Application) : AndroidViewModel(application) {
@@ -134,6 +142,8 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _cookStepMap = MutableStateFlow<Map<String, Int>>(emptyMap())
     val cookStepMap: StateFlow<Map<String, Int>> = _cookStepMap.asStateFlow()
+
+    private val _lastActiveCookRecipeId = MutableStateFlow<String?>(null)
 
     private val _ttsSpeechRate = MutableStateFlow(1.0f)
     val ttsSpeechRate: StateFlow<Float> = _ttsSpeechRate.asStateFlow()
@@ -195,6 +205,7 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         _repeatExpiredTimerAlert.value = initialPrefs.repeatExpiredTimerAlert
         _shoppingAisleOverrides.value = initialPrefs.shoppingAisleOverrides
         _cookStepMap.value = initialPrefs.cookStepMap
+        _lastActiveCookRecipeId.value = initialPrefs.lastActiveCookRecipeId
         _ttsSpeechRate.value = initialPrefs.ttsSpeechRate.coerceIn(0.5f, 2.0f)
         _frequentShoppingItems.value = initialPrefs.frequentShoppingItems
         _shoppingItems.value = repo.loadShoppingListSync()
@@ -204,6 +215,7 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
             _recipes.value = result.recipes
             _storageError.value = result.loadError
             _recipesLoaded.value = true
+            syncResumeCookShortcut()
             if (result.recoveredFromBackup) {
                 showSnackbar("Libreria recuperata dalla copia di sicurezza (.bak): verifica eventuali modifiche recenti")
             }
@@ -237,6 +249,7 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
             repeatExpiredTimerAlert = _repeatExpiredTimerAlert.value,
             shoppingAisleOverrides = _shoppingAisleOverrides.value,
             cookStepMap = _cookStepMap.value,
+            lastActiveCookRecipeId = _lastActiveCookRecipeId.value,
             ttsSpeechRate = _ttsSpeechRate.value,
             frequentShoppingItems = _frequentShoppingItems.value
         )
@@ -335,7 +348,41 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun onCookSessionDeepLinkReceived(recipeId: String?, stepIndex: Int?) {
-        _incomingTimerDeepLink.value = TimerDeepLink(recipeId = recipeId, stepIndex = stepIndex)
+        _incomingTimerDeepLink.value = TimerDeepLink(
+            recipeId = recipeId,
+            stepIndex = stepIndex,
+            isCookSession = true
+        )
+    }
+
+    private fun syncResumeCookShortcut() {
+        val target = resolveResumeCookShortcutTarget(
+            recipes = _recipes.value,
+            cookStepMap = _cookStepMap.value,
+            lastActiveRecipeId = _lastActiveCookRecipeId.value
+        )
+        runCatching {
+            if (target == null) {
+                ShortcutManagerCompat.removeDynamicShortcuts(appCtx, listOf(SHORTCUT_ID_RESUME_COOK))
+            } else {
+                val (recipe, stepIdx) = target
+                val stepNum = stepIdx + 1
+                val shortTitle = if (recipe.title.length > 18) recipe.title.take(17).trimEnd() + "…" else recipe.title
+                val intent = Intent(appCtx, MainActivity::class.java).apply {
+                    action = MainActivity.ACTION_OPEN_COOK_SESSION
+                    putExtra(MainActivity.EXTRA_RECIPE_ID, recipe.id)
+                    putExtra(MainActivity.EXTRA_STEP_INDEX, stepIdx)
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                }
+                val shortcut = ShortcutInfoCompat.Builder(appCtx, SHORTCUT_ID_RESUME_COOK)
+                    .setShortLabel("Riprendi: $shortTitle")
+                    .setLongLabel("Riprendi: ${recipe.title} · Passo $stepNum")
+                    .setIcon(IconCompat.createWithResource(appCtx, R.mipmap.ic_launcher))
+                    .setIntent(intent)
+                    .build()
+                ShortcutManagerCompat.pushDynamicShortcut(appCtx, shortcut)
+            }
+        }
     }
 
     fun consumeTimerDeepLink() {
@@ -390,6 +437,7 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         val affectedIds = affected.mapTo(HashSet()) { it.id }
         val next = previous.map { r -> if (r.id in affectedIds) r.copy(archived = archived) else r }
         persistRecipes(next) {
+            syncResumeCookShortcut()
             val count = affectedIds.size
             val msg = if (archived) {
                 if (count == 1) "1 ricetta archiviata" else "$count ricette archiviate"
@@ -417,6 +465,7 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         val affectedIds = affected.mapTo(HashSet()) { it.id }
         val next = previous.map { r -> if (r.id in affectedIds) r.copy(favorite = favorite) else r }
         persistRecipes(next) {
+            syncResumeCookShortcut()
             val count = affectedIds.size
             val msg = if (favorite) {
                 if (count == 1) "1 ricetta aggiunta alle preferite" else "$count ricette aggiunte alle preferite"
@@ -501,7 +550,11 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         _checkedIngs.update { it - removedIds }
         _checkedStepIngs.update { it - removedIds }
         _cookStepMap.update { it - removedIds }
+        if (_lastActiveCookRecipeId.value in removedIds) {
+            _lastActiveCookRecipeId.value = null
+        }
         persistPrefs()
+        syncResumeCookShortcut()
 
         val count = removedIds.size
         val msg = if (count == 1) "Eliminata: ${removedWithIndex.first().second.title}" else "Eliminate $count ricette"
@@ -564,6 +617,7 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
             if (prefsChanged) {
                 persistPrefs()
             }
+            syncResumeCookShortcut()
             showSnackbar("Ricetta aggiornata")
         }
     }
@@ -579,7 +633,11 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         persistRecipes(previousList.filterNot { it.id == recipeId })
         _servingsMap.update { it - recipeId }
         _checkedIngs.update { it - recipeId }
+        if (_lastActiveCookRecipeId.value == recipeId) {
+            _lastActiveCookRecipeId.value = null
+        }
         persistPrefs()
+        syncResumeCookShortcut()
 
         showSnackbar(
             msg = "Eliminata: ${target.title}",
@@ -650,6 +708,7 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
             if (r.id == recipeId) r.copy(archived = nowArchived) else r
         }
         persistRecipes(next) {
+            syncResumeCookShortcut()
             val msg = if (nowArchived) "Archiviata: ${target.title}" else "Ripristinata in libreria: ${target.title}"
             showSnackbar(
                 msg = msg,
@@ -672,17 +731,22 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         val prevChecked = _checkedIngs.value[recipeId]
         val prevCheckedSteps = _checkedStepIngs.value[recipeId]
         val prevCookStep = _cookStepMap.value[recipeId]
+        val prevLastActiveCookId = _lastActiveCookRecipeId.value
 
         markRecipeCooked(recipeId)
 
-        val hadProgress = prevServings != null || !prevChecked.isNullOrEmpty() || !prevCheckedSteps.isNullOrEmpty() || prevCookStep != null
+        val hadProgress = prevServings != null || !prevChecked.isNullOrEmpty() || !prevCheckedSteps.isNullOrEmpty() || prevCookStep != null || prevLastActiveCookId == recipeId
         if (hadProgress) {
             _servingsMap.update { it - recipeId }
             _checkedIngs.update { it - recipeId }
             _checkedStepIngs.update { it - recipeId }
             _cookStepMap.update { it - recipeId }
+            if (_lastActiveCookRecipeId.value == recipeId) {
+                _lastActiveCookRecipeId.value = null
+            }
             persistPrefs()
         }
+        syncResumeCookShortcut()
         val msg = if (prevServings != null || !prevChecked.isNullOrEmpty() || !prevCheckedSteps.isNullOrEmpty()) {
             "Ricetta completata — spunte e porzioni azzerate"
         } else {
@@ -705,20 +769,26 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
                     if (prevChecked != null) _checkedIngs.update { it + (recipeId to prevChecked) }
                     if (prevCheckedSteps != null) _checkedStepIngs.update { it + (recipeId to prevCheckedSteps) }
                     if (prevCookStep != null) _cookStepMap.update { it + (recipeId to prevCookStep) }
+                    if (prevLastActiveCookId == recipeId) _lastActiveCookRecipeId.value = recipeId
                     persistPrefs()
+                    syncResumeCookShortcut()
                 }
             }
         )
     }
 
     fun updateCookStep(recipeId: String, stepIndex: Int) {
-        val current = _cookStepMap.value[recipeId]
-        val next = if (stepIndex > 0) stepIndex else null
-        if (current == next) return
+        val safeStep = stepIndex.coerceAtLeast(0)
+        val currentStep = _cookStepMap.value[recipeId]
+        val currentLast = _lastActiveCookRecipeId.value
+        val nextMapValue = if (safeStep > 0) safeStep else null
+        if (currentStep == nextMapValue && currentLast == recipeId) return
         _cookStepMap.update { map ->
-            if (next == null) map - recipeId else map + (recipeId to next)
+            if (nextMapValue == null) map - recipeId else map + (recipeId to nextMapValue)
         }
+        _lastActiveCookRecipeId.value = recipeId
         persistPrefs()
+        syncResumeCookShortcut()
     }
 
     fun toggleFavorite(recipeId: String) {
@@ -853,7 +923,11 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         _checkedIngs.update { it - recipeId }
         _checkedStepIngs.update { it - recipeId }
         _cookStepMap.update { it - recipeId }
+        if (_lastActiveCookRecipeId.value == recipeId) {
+            _lastActiveCookRecipeId.value = null
+        }
         persistPrefs()
+        syncResumeCookShortcut()
         showSnackbar("Porzioni e spunte ripristinate")
     }
 
@@ -922,6 +996,12 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun addFrequentShoppingItem(freq: ShoppingFrequentItem) {
+        val key = normalizeForSearch(freq.name)
+        val alreadyInList = _shoppingItems.value.any { normalizeForSearch(it.name) == key }
+        if (alreadyInList) {
+            showSnackbar("${freq.name} è già nella lista della spesa")
+            return
+        }
         val now = System.currentTimeMillis()
         val item = ShoppingItem(
             id = "manual_${now}_${(100..999).random()}",
@@ -934,16 +1014,10 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         )
         val previous = _shoppingItems.value
         val merged = mergeShoppingItems(previous, listOf(item))
-        val reopened = findReopenedCheckedShoppingItems(previous, merged)
         _frequentShoppingItems.update { recordFrequentShoppingItem(it, item, now) }
         persistPrefs()
         persistShopping(merged) {
-            val msg = if (reopened.isNotEmpty()) {
-                "${item.name}: quantità aggiornata, ricontrolla nel carrello"
-            } else {
-                "Aggiunto: ${item.name}"
-            }
-            showSnackbar(msg)
+            showSnackbar("Aggiunto: ${item.name}")
         }
     }
 
@@ -1160,5 +1234,9 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
                 }
             )
         }
+    }
+
+    companion object {
+        private const val SHORTCUT_ID_RESUME_COOK = "resume_cook"
     }
 }

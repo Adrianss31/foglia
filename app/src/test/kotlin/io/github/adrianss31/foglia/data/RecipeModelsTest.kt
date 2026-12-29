@@ -55,9 +55,14 @@ class RecipeModelsTest {
         assertEquals("cucchiai", asciiFrac.unit)
         assertEquals("zucchero", asciiFrac.name)
 
-        val bare = parseIngredientLine("un mazzetto di basilico fresco")
+        val wordQty = parseIngredientLine("un mazzetto di basilico fresco")
+        assertEquals(1.0, wordQty.amount!!, 0.001)
+        assertEquals("mazzetto", wordQty.unit)
+        assertEquals("basilico fresco", wordQty.name)
+
+        val bare = parseIngredientLine("basilico fresco")
         assertNull(bare.amount)
-        assertEquals("un mazzetto di basilico fresco", bare.name)
+        assertEquals("basilico fresco", bare.name)
     }
 
     @Test

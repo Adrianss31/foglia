@@ -242,6 +242,10 @@ fun FogliaApp(
             cookInitialStep = (link.stepIndex ?: 0).coerceIn(0, (targetRecipe.steps.size - 1).coerceAtLeast(0))
             cookStepJumpNonce++
             currentScreen = AppScreen.COOK
+        } else if (link.isCookSession) {
+            activeTab = "library"
+            currentScreen = AppScreen.LIBRARY
+            viewModel.showSnackbar("Ricetta non più disponibile")
         } else {
             activeTab = "timers"
             currentScreen = AppScreen.TIMERS

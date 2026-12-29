@@ -23,13 +23,70 @@ import io.github.adrianss31.foglia.data.formatIngredientQuantity
 import io.github.adrianss31.foglia.data.scaleStepText
 import java.io.FileOutputStream
 
+internal data class MeasuredPrintBlock<T>(
+    val block: T,
+    val height: Float,
+    val keepWithNext: Boolean = false
+)
+
+internal fun <T> paginateMeasuredBlocks(
+    items: List<MeasuredPrintBlock<T>>,
+    pageHeight: Float,
+    splitOversized: (T, Float) -> List<MeasuredPrintBlock<T>>
+): List<List<T>> {
+    val safePageHeight = pageHeight.coerceAtLeast(1f)
+    // Expand any single block taller than one page into page-sized chunks while keeping keepWithNext intact
+    val expanded = mutableListOf<MeasuredPrintBlock<T>>()
+    for (item in items) {
+        if (item.height > safePageHeight) {
+            val pieces = splitOversized(item.block, safePageHeight)
+            if (pieces.isNotEmpty()) {
+                pieces.forEachIndexed { idx, piece ->
+                    expanded += if (idx == pieces.lastIndex) piece.copy(keepWithNext = item.keepWithNext) else piece
+                }
+            } else {
+                expanded += item
+            }
+        } else {
+            expanded += item
+        }
+    }
+
+    val pages = mutableListOf<MutableList<T>>()
+    var currentPage = mutableListOf<T>()
+    var y = 0f
+
+    for (i in expanded.indices) {
+        val item = expanded[i]
+        val nextHeight = if (item.keepWithNext && i + 1 < expanded.size) expanded[i + 1].height else 0f
+        val requiredHeight = if (item.keepWithNext && item.height + nextHeight <= safePageHeight) {
+            item.height + nextHeight
+        } else {
+            item.height
+        }
+
+        if (currentPage.isNotEmpty() && y + requiredHeight > safePageHeight) {
+            pages += currentPage
+            currentPage = mutableListOf()
+            y = 0f
+        }
+        currentPage += item.block
+        y += item.height
+    }
+    if (currentPage.isNotEmpty() || pages.isEmpty()) {
+        pages += currentPage
+    }
+    return pages
+}
+
 private sealed class PrintBlock {
     data class TextBlock(
         val text: String,
         val paint: TextPaint,
         val indentPx: Float = 0f,
         val spaceBeforePx: Float = 0f,
-        val spaceAfterPx: Float = 6f
+        val spaceAfterPx: Float = 6f,
+        val keepWithNext: Boolean = false
     ) : PrintBlock()
 
     data class Divider(
@@ -96,7 +153,7 @@ private class RecipePrintDocumentAdapter(
         val factor = safeTarget.toDouble() / safeBase.toDouble()
         val blocks = mutableListOf<PrintBlock>()
 
-        blocks += PrintBlock.TextBlock(recipe.title, titlePaint, spaceAfterPx = 4f)
+        blocks += PrintBlock.TextBlock(recipe.title, titlePaint, spaceAfterPx = 4f, keepWithNext = true)
         val metaParts = buildList {
             add(recipe.category)
             add("${recipe.timeMin} min")
@@ -107,12 +164,12 @@ private class RecipePrintDocumentAdapter(
         blocks += PrintBlock.Divider(spaceBeforePx = 2f, spaceAfterPx = 10f)
 
         if (includeNotes && recipe.note.isNotBlank()) {
-            blocks += PrintBlock.TextBlock("Appunti", sectionPaint, spaceAfterPx = 4f)
+            blocks += PrintBlock.TextBlock("Appunti", sectionPaint, spaceAfterPx = 4f, keepWithNext = true)
             blocks += PrintBlock.TextBlock(recipe.note.trim(), notePaint, indentPx = 6f, spaceAfterPx = 10f)
         }
 
         if (recipe.ingredients.isNotEmpty()) {
-            blocks += PrintBlock.TextBlock("Ingredienti", sectionPaint, spaceBeforePx = 2f, spaceAfterPx = 6f)
+            blocks += PrintBlock.TextBlock("Ingredienti", sectionPaint, spaceBeforePx = 2f, spaceAfterPx = 6f, keepWithNext = true)
             recipe.ingredients.forEach { ing ->
                 val qty = formatIngredientQuantity(ing, factor)
                 val line = if (qty.isNotBlank()) "• $qty ${ing.name}" else "• ${ing.name}"
@@ -121,7 +178,7 @@ private class RecipePrintDocumentAdapter(
         }
 
         if (recipe.steps.isNotEmpty()) {
-            blocks += PrintBlock.TextBlock("Preparazione", sectionPaint, spaceBeforePx = 12f, spaceAfterPx = 6f)
+            blocks += PrintBlock.TextBlock("Preparazione", sectionPaint, spaceBeforePx = 12f, spaceAfterPx = 6f, keepWithNext = true)
             recipe.steps.forEachIndexed { idx, step ->
                 val scaledText = scaleStepText(step.text, factor, recipe.ingredients)
                 val timersSuffix = step.allDurationsSec
@@ -163,24 +220,57 @@ private class RecipePrintDocumentAdapter(
         is PrintBlock.TextBlock -> block.spaceBeforePx + makeLayout(block).height.toFloat() + block.spaceAfterPx
     }
 
-    private fun paginate(blocks: List<PrintBlock>): List<List<PrintBlock>> {
-        val result = mutableListOf<MutableList<PrintBlock>>()
-        var currentPage = mutableListOf<PrintBlock>()
-        var y = 0f
-        for (block in blocks) {
-            val h = blockHeight(block)
-            if (currentPage.isNotEmpty() && y + h > contentHeightPx) {
-                result += currentPage
-                currentPage = mutableListOf()
-                y = 0f
+    private fun splitOversizedBlock(block: PrintBlock, maxPageHeight: Float): List<MeasuredPrintBlock<PrintBlock>> {
+        if (block !is PrintBlock.TextBlock) return listOf(MeasuredPrintBlock(block, blockHeight(block)))
+        val layout = makeLayout(block)
+        if (layout.lineCount <= 1) return listOf(MeasuredPrintBlock(block, blockHeight(block), block.keepWithNext))
+
+        val result = mutableListOf<MeasuredPrintBlock<PrintBlock>>()
+        var startLine = 0
+        while (startLine < layout.lineCount) {
+            val isFirstChunk = startLine == 0
+            val spaceBefore = if (isFirstChunk) block.spaceBeforePx else 0f
+            val baseTop = layout.getLineTop(startLine)
+            var endLine = startLine
+            while (endLine < layout.lineCount) {
+                val isLastPossible = endLine == layout.lineCount - 1
+                val spaceAfter = if (isLastPossible) block.spaceAfterPx else 0f
+                val chunkHeight = spaceBefore + (layout.getLineBottom(endLine) - baseTop) + spaceAfter
+                if (endLine > startLine && chunkHeight > maxPageHeight) {
+                    break
+                }
+                endLine++
             }
-            currentPage += block
-            y += h
-        }
-        if (currentPage.isNotEmpty() || result.isEmpty()) {
-            result += currentPage
+            val actualLastLine = (endLine - 1).coerceAtLeast(startLine)
+            val charStart = layout.getLineStart(startLine)
+            val charEnd = layout.getLineEnd(actualLastLine)
+            val chunkText = block.text.substring(charStart, charEnd).trimEnd('\n')
+            val isLastChunk = actualLastLine == layout.lineCount - 1
+            val chunkBlock = block.copy(
+                text = chunkText,
+                spaceBeforePx = spaceBefore,
+                spaceAfterPx = if (isLastChunk) block.spaceAfterPx else 0f,
+                keepWithNext = if (isLastChunk) block.keepWithNext else false
+            )
+            result += MeasuredPrintBlock(chunkBlock, blockHeight(chunkBlock), chunkBlock.keepWithNext)
+            startLine = actualLastLine + 1
         }
         return result
+    }
+
+    private fun paginate(blocks: List<PrintBlock>): List<List<PrintBlock>> {
+        val measured = blocks.map { b ->
+            MeasuredPrintBlock(
+                block = b,
+                height = blockHeight(b),
+                keepWithNext = (b as? PrintBlock.TextBlock)?.keepWithNext == true
+            )
+        }
+        return paginateMeasuredBlocks(
+            items = measured,
+            pageHeight = contentHeightPx,
+            splitOversized = ::splitOversizedBlock
+        )
     }
 
     override fun onLayout(

@@ -15,6 +15,9 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import io.github.adrianss31.foglia.data.AtomicJsonStorage
+import io.github.adrianss31.foglia.data.Recipe
+import kotlinx.serialization.json.Json
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
@@ -391,7 +394,10 @@ class AppHubBackupProvider : ContentProvider() {
         internal fun restoreZipAtomically(
             stagingFile: File,
             dataRoot: File,
-            allowedRoots: Set<String>
+            allowedRoots: Set<String>,
+            maxEntries: Int = MAX_RESTORE_ENTRIES,
+            maxTotalUncompressedBytes: Long = MAX_RESTORE_TOTAL_BYTES,
+            maxJsonEntryBytes: Long = MAX_RESTORE_JSON_BYTES
         ): Int {
             val token = UUID.randomUUID().toString()
             val stageDir = File(dataRoot, ".apphub_restore_stage_$token")
@@ -402,21 +408,35 @@ class AppHubBackupProvider : ContentProvider() {
 
             try {
                 val buffer = ByteArray(16 * 1024)
+                var totalExtractedBytes = 0L
                 ZipInputStream(BufferedInputStream(FileInputStream(stagingFile))).use { zis ->
                     while (true) {
                         val entry = zis.nextEntry ?: break
                         val name = entry.name.replace('\\', '/')
                         if (!entry.isDirectory) {
+                            if (seenEntries.size >= maxEntries) {
+                                throw IOException("Archivio di ripristino troppo grande: troppi file (limite $maxEntries)")
+                            }
                             val rootFolder = name.substringBefore('/', "")
                             require(rootFolder in allowedRoots) { "Percorso non consentito: $name" }
                             require(seenEntries.add(name)) { "Entry duplicata nell'archivio: $name" }
                             resolveSafeTargetStatic(dataRoot, name)
                             val staged = resolveSafeTargetStatic(stageDir, name)
                             staged.parentFile?.mkdirs()
+                            val isJsonFile = name.endsWith(".json", ignoreCase = true)
+                            var entryBytes = 0L
                             FileOutputStream(staged).use { out ->
                                 while (true) {
                                     val read = zis.read(buffer)
                                     if (read <= 0) break
+                                    entryBytes += read
+                                    totalExtractedBytes += read
+                                    if (isJsonFile && entryBytes > maxJsonEntryBytes) {
+                                        throw IOException("File JSON troppo grande nell'archivio: $name")
+                                    }
+                                    if (totalExtractedBytes > maxTotalUncompressedBytes) {
+                                        throw IOException("Archivio di ripristino troppo grande (superato il limite di dimensione)")
+                                    }
                                     out.write(buffer, 0, read)
                                 }
                                 runCatching { out.fd.sync() }
@@ -441,9 +461,10 @@ class AppHubBackupProvider : ContentProvider() {
                 if (stagedEntries.isEmpty()) {
                     throw IOException("Archivio di ripristino vuoto o non valido")
                 }
-                if ("files/foglia_recipes.json" !in seenEntries) {
-                    throw IOException("Archivio di ripristino privo del file principale (files/foglia_recipes.json)")
-                }
+                val stagedRecipesFile = stagedEntries.firstOrNull { it.first == "files/foglia_recipes.json" }?.second
+                    ?: throw IOException("Archivio di ripristino privo del file principale (files/foglia_recipes.json)")
+
+                validateStagedRecipesJson(stagedRecipesFile)
 
                 val backedUpOriginals = mutableListOf<Pair<File, File>>()
                 val createdLiveFiles = mutableListOf<File>()
@@ -510,6 +531,30 @@ class AppHubBackupProvider : ContentProvider() {
                 runCatching { backupDir.deleteRecursively() }
             }
         }
+
+        @Throws(IOException::class)
+        private fun validateStagedRecipesJson(recipesFile: File) {
+            val raw = FileInputStream(recipesFile).use { AtomicJsonStorage.readStreamWithSizeLimit(it) }
+            val decoded = runCatching { restoreValidationJson.decodeFromString<List<Recipe>>(raw) }.getOrElse {
+                throw IOException("File ricette corrotto o non valido nell'archivio di ripristino", it)
+            }
+            val seenIds = HashSet<String>()
+            decoded.forEachIndexed { idx, recipe ->
+                val (valid, reason) = AtomicJsonStorage.validateAndSanitizeBackupRecipe(recipe, idx, seenIds)
+                if (valid == null) {
+                    throw IOException("File ricette non valido nell'archivio: ${reason ?: "ricetta #${idx + 1}"}")
+                }
+            }
+        }
+
+        private val restoreValidationJson = Json {
+            ignoreUnknownKeys = true
+            allowSpecialFloatingPointValues = true
+        }
+
+        private const val MAX_RESTORE_ENTRIES = 1000
+        private const val MAX_RESTORE_TOTAL_BYTES = 150L * 1024L * 1024L
+        private const val MAX_RESTORE_JSON_BYTES = 10L * 1024L * 1024L
 
         private val MANAGED_LIVE_FILES = listOf(
             "files/foglia_recipes.json",

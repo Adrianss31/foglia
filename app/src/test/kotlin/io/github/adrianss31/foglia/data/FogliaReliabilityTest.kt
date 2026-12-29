@@ -3,8 +3,10 @@ package io.github.adrianss31.foglia.data
 import io.github.adrianss31.foglia.backup.AppHubBackupProvider
 import io.github.adrianss31.foglia.timer.TimerManager
 import io.github.adrianss31.foglia.timer.TimerService
+import io.github.adrianss31.foglia.ui.MeasuredPrintBlock
 import io.github.adrianss31.foglia.ui.SnackbarEvent
 import io.github.adrianss31.foglia.ui.enqueueSnackbarEvent
+import io.github.adrianss31.foglia.ui.paginateMeasuredBlocks
 import io.github.adrianss31.foglia.ui.theme.categoryColor
 import java.io.ByteArrayInputStream
 import kotlinx.serialization.encodeToString
@@ -696,10 +698,11 @@ class FogliaReliabilityTest {
         assertEquals("ORIGINAL_PREFS", origPrefs.readText())
 
         // 2) Truncated ZIP must fail and leave originals untouched
+        val validRecipesJson = """[{"id":"restored","title":"Ricetta Ripristinata"}]"""
         val validZip = File(tempFolder.root, "valid.zip")
         ZipOutputStream(FileOutputStream(validZip)).use { zos ->
             zos.putNextEntry(ZipEntry("files/foglia_recipes.json"))
-            zos.write("RESTORED_RECIPES".toByteArray())
+            zos.write(validRecipesJson.toByteArray())
             zos.closeEntry()
             zos.putNextEntry(ZipEntry("files/foglia_prefs.json"))
             zos.write("RESTORED_PREFS".toByteArray())
@@ -716,7 +719,7 @@ class FogliaReliabilityTest {
         // 3) Valid ZIP restores all files and leaves no temp dirs behind
         val restoredCount = AppHubBackupProvider.restoreZipAtomically(validZip, dataRoot, allowed)
         assertEquals(2, restoredCount)
-        assertEquals("RESTORED_RECIPES", origRecipes.readText())
+        assertEquals(validRecipesJson, origRecipes.readText())
         assertEquals("RESTORED_PREFS", origPrefs.readText())
         val leftover = dataRoot.listFiles()?.filter { it.name.startsWith(".apphub_restore_") }.orEmpty()
         assertTrue(leftover.isEmpty())
@@ -1987,16 +1990,17 @@ class FogliaReliabilityTest {
         val allowed = setOf("files", "databases", "shared_prefs")
 
         // Older archive containing ONLY files/foglia_recipes.json
+        val oldRecipesJson = """[{"id":"old","title":"Ricetta Vecchia"}]"""
         val oldZip = File(tempFolder.root, "older_backup.zip")
         ZipOutputStream(FileOutputStream(oldZip)).use { zos ->
             zos.putNextEntry(ZipEntry("files/foglia_recipes.json"))
-            zos.write("OLD_RECIPES".toByteArray())
+            zos.write(oldRecipesJson.toByteArray())
             zos.closeEntry()
         }
 
         val count = AppHubBackupProvider.restoreZipAtomically(oldZip, dataRoot, allowed)
         assertEquals(1, count)
-        assertEquals("OLD_RECIPES", liveRecipes.readText())
+        assertEquals(oldRecipesJson, liveRecipes.readText())
         assertFalse(liveRecipesBak.exists())
         assertFalse(liveShopping.exists())
         assertFalse(livePrefs.exists())
@@ -2374,8 +2378,157 @@ class FogliaReliabilityTest {
         val suggestions = suggestFrequentShoppingItems(history, active)
         assertEquals(listOf("Pane"), suggestions.map { it.name })
 
+        // Issue #152: Checked (in-cart) item is ALSO excluded so tapping cannot reopen/double it
+        val checkedCart = listOf(ShoppingItem(id = "a1", name = "Latte", checked = true))
+        val suggestionsWithChecked = suggestFrequentShoppingItems(history, checkedCart)
+        assertEquals(listOf("Pane"), suggestionsWithChecked.map { it.name })
+
         // Query filters remaining suggestions
         assertEquals(listOf("Pane"), suggestFrequentShoppingItems(history, emptyList(), query = "pan").map { it.name })
         assertTrue(suggestFrequentShoppingItems(history, emptyList(), query = "burro").isEmpty())
+    }
+
+    // --- Issue #147: Print/PDF pagination splits oversized blocks and keeps section headers with next ---
+
+    @Test
+    fun paginateMeasuredBlocks_splitsOversizedBlockAcrossPagesAndKeepsHeadersWithNext() {
+        val items = listOf(
+            MeasuredPrintBlock("Intro", height = 70f),
+            MeasuredPrintBlock("Preparazione", height = 20f, keepWithNext = true),
+            MeasuredPrintBlock("Step 1", height = 25f),
+            MeasuredPrintBlock("HugeStep", height = 250f)
+        )
+        val pages = paginateMeasuredBlocks(items, pageHeight = 100f) { block, maxH ->
+            listOf(
+                MeasuredPrintBlock("$block-p1", height = minOf(90f, maxH)),
+                MeasuredPrintBlock("$block-p2", height = minOf(90f, maxH)),
+                MeasuredPrintBlock("$block-p3", height = minOf(70f, maxH))
+            )
+        }
+        assertEquals(listOf("Intro"), pages[0])
+        assertEquals(listOf("Preparazione", "Step 1"), pages[1])
+        val allPlaced = pages.flatten()
+        assertEquals(listOf("Intro", "Preparazione", "Step 1", "HugeStep-p1", "HugeStep-p2", "HugeStep-p3"), allPlaced)
+        assertTrue(pages.size >= 4)
+    }
+
+    // --- Issue #148: Italian word quantities & extended metric units (etti/litri/grammi) ---
+
+    @Test
+    fun parseIngredientLine_parsesItalianWordQuantitiesAndExtendedMetricUnits() {
+        val cipolla = parseIngredientLine("una cipolla")
+        assertEquals(1.0, cipolla.amount!!, 0.01)
+        assertEquals("", cipolla.unit)
+        assertEquals("cipolla", cipolla.name)
+
+        val arancia = parseIngredientLine("un'arancia biologica")
+        assertEquals(1.0, arancia.amount!!, 0.01)
+        assertEquals("arancia biologica", arancia.name)
+
+        val aglio = parseIngredientLine("due spicchi d'aglio")
+        assertEquals(2.0, aglio.amount!!, 0.01)
+        assertEquals("spicchi", aglio.unit)
+        assertEquals("aglio", aglio.name)
+
+        val limone = parseIngredientLine("mezzo limone")
+        assertEquals(0.5, limone.amount!!, 0.01)
+        assertEquals("limone", limone.name)
+
+        val sale = parseIngredientLine("un pizzico di sale")
+        assertEquals(1.0, sale.amount!!, 0.01)
+        assertEquals("pizzico", sale.unit)
+        assertEquals("sale", sale.name)
+
+        // Extended metric units: etti -> *100 g, litri -> l, grammi -> g
+        val prosciutto = parseIngredientLine("2 etti di prosciutto")
+        assertEquals(200.0, prosciutto.amount!!, 0.01)
+        assertEquals("g", prosciutto.unit)
+        assertEquals("prosciutto", prosciutto.name)
+
+        val latte = parseIngredientLine("1 litro di latte")
+        assertEquals(1.0, latte.amount!!, 0.01)
+        assertEquals("l", latte.unit)
+        assertEquals("latte", latte.name)
+
+        val farina = parseIngredientLine("500 grammi di farina")
+        assertEquals(500.0, farina.amount!!, 0.01)
+        assertEquals("g", farina.unit)
+        assertEquals("farina", farina.name)
+
+        // Merges in shopping list with abbreviated g / ml
+        val merged = mergeShoppingItems(
+            listOf(ShoppingItem(id = "1", name = prosciutto.name, amount = prosciutto.amount, unit = prosciutto.unit)),
+            listOf(ShoppingItem(id = "2", name = "Prosciutto", amount = 150.0, unit = "g"))
+        )
+        assertEquals(1, merged.size)
+        assertEquals(350.0, merged[0].amount!!, 0.01)
+        assertEquals("g", merged[0].unit)
+
+        // Non-quantity phrases must not false-match
+        val unPo = parseIngredientLine("un po' di prezzemolo")
+        assertNull(unPo.amount)
+        val unire = parseIngredientLine("unire gli ingredienti")
+        assertNull(unire.amount)
+    }
+
+    // --- Issue #149: AppHub ZIP restore enforces size/entry caps and validates recipes JSON before swap ---
+
+    @Test
+    fun restoreZipAtomically_rejectsOversizeZipAndTruncatedRecipesJsonWithoutTouchingLive() {
+        val dataRoot = tempFolder.newFolder("apphub_guard_test")
+        val filesDir = File(dataRoot, "files").apply { mkdirs() }
+        val origRecipes = File(filesDir, "foglia_recipes.json").apply { writeText("""[{"id":"keep","title":"Intatta"}]""") }
+        val allowed = setOf("files", "databases", "shared_prefs")
+
+        // 1) Truncated / malformed foglia_recipes.json is rejected before touching live file
+        val badJsonZip = File(tempFolder.root, "bad_json.zip")
+        ZipOutputStream(FileOutputStream(badJsonZip)).use { zos ->
+            zos.putNextEntry(ZipEntry("files/foglia_recipes.json"))
+            zos.write("""[{"id":"broken","title":"Troncata""".toByteArray())
+            zos.closeEntry()
+        }
+        assertTrue(runCatching { AppHubBackupProvider.restoreZipAtomically(badJsonZip, dataRoot, allowed) }.isFailure)
+        assertEquals("""[{"id":"keep","title":"Intatta"}]""", origRecipes.readText())
+
+        // 2) Oversize uncompressed payload exceeds cap and is rejected cleanly
+        val bigZip = File(tempFolder.root, "big.zip")
+        ZipOutputStream(FileOutputStream(bigZip)).use { zos ->
+            zos.putNextEntry(ZipEntry("files/foglia_recipes.json"))
+            zos.write("""[{"id":"r1","title":"OK"}]""".toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("files/photos/huge.jpg"))
+            zos.write(ByteArray(4096) { 0x41 })
+            zos.closeEntry()
+        }
+        val oversizeResult = runCatching {
+            AppHubBackupProvider.restoreZipAtomically(
+                stagingFile = bigZip,
+                dataRoot = dataRoot,
+                allowedRoots = allowed,
+                maxTotalUncompressedBytes = 1024L
+            )
+        }
+        assertTrue(oversizeResult.isFailure)
+        assertEquals("""[{"id":"keep","title":"Intatta"}]""", origRecipes.readText())
+    }
+
+    // --- Issue #151: Dynamic launcher shortcut target resolution ---
+
+    @Test
+    fun resolveResumeCookShortcutTarget_tracksMostRecentActiveRecipeIncludingStepZero() {
+        val r1 = Recipe(id = "r1", title = "Pasta", steps = listOf(RecipeStep("Passo 1"), RecipeStep("Passo 2")))
+        val r2 = Recipe(id = "r2", title = "Risotto", steps = listOf(RecipeStep("Passo 1"), RecipeStep("Passo 2")))
+        val rArch = Recipe(id = "r3", title = "Archiviata", archived = true, steps = listOf(RecipeStep("Passo 1")))
+
+        // Prefers lastActiveRecipeId even at step 0
+        val atZero = resolveResumeCookShortcutTarget(listOf(r1, r2), mapOf("r1" to 1), lastActiveRecipeId = "r2")
+        assertEquals("r2" to 0, atZero?.let { it.first.id to it.second })
+
+        // Archived lastActiveRecipeId falls back to other active recipe in cookStepMap
+        val fallback = resolveResumeCookShortcutTarget(listOf(r1, rArch), mapOf("r1" to 1, "r3" to 1), lastActiveRecipeId = "r3")
+        assertEquals("r1" to 1, fallback?.let { it.first.id to it.second })
+
+        // Returns null when no active in-progress recipe exists
+        assertNull(resolveResumeCookShortcutTarget(listOf(rArch), mapOf("r3" to 1), lastActiveRecipeId = "r3"))
     }
 }

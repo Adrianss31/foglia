@@ -323,15 +323,15 @@ fun suggestFrequentShoppingItems(
     limit: Int = 8
 ): List<ShoppingFrequentItem> {
     if (history.isEmpty() || limit <= 0) return emptyList()
-    val activeNames = activeShoppingItems
-        .filter { !it.checked }
+    // Exclude any item already in the shopping list (whether pending or already checked in cart)
+    val presentNames = activeShoppingItems
         .mapTo(HashSet()) { normalizeForSearch(it.name) }
     val normQuery = normalizeForSearch(query)
     return history
         .filter { freq ->
             val key = normalizeForSearch(freq.name)
             key.isNotEmpty() &&
-                key !in activeNames &&
+                key !in presentNames &&
                 (normQuery.isEmpty() || key.contains(normQuery))
         }
         .sortedWith(
@@ -339,6 +339,24 @@ fun suggestFrequentShoppingItems(
                 .thenByDescending { it.lastUsedAt }
         )
         .take(limit)
+}
+
+fun resolveResumeCookShortcutTarget(
+    recipes: List<Recipe>,
+    cookStepMap: Map<String, Int>,
+    lastActiveRecipeId: String?
+): Pair<Recipe, Int>? {
+    val activeById = recipes.filter { !it.archived && it.steps.isNotEmpty() }.associateBy { it.id }
+    if (activeById.isEmpty()) return null
+    val primary = lastActiveRecipeId?.let { activeById[it] }
+    if (primary != null) {
+        val step = (cookStepMap[primary.id] ?: 0).coerceIn(0, (primary.steps.size - 1).coerceAtLeast(0))
+        return primary to step
+    }
+    val fallbackEntry = cookStepMap.entries.firstOrNull { (id, step) -> step > 0 && id in activeById } ?: return null
+    val fallbackRecipe = activeById[fallbackEntry.key] ?: return null
+    val step = fallbackEntry.value.coerceIn(0, (fallbackRecipe.steps.size - 1).coerceAtLeast(0))
+    return fallbackRecipe to step
 }
 
 @Serializable
@@ -352,6 +370,7 @@ data class FogliaUserPrefs(
     val repeatExpiredTimerAlert: Boolean = true,
     val shoppingAisleOverrides: Map<String, ShoppingAisle> = emptyMap(),
     val cookStepMap: Map<String, Int> = emptyMap(),
+    val lastActiveCookRecipeId: String? = null,
     val ttsSpeechRate: Float = 1.0f,
     val frequentShoppingItems: List<ShoppingFrequentItem> = emptyList()
 )
@@ -957,6 +976,8 @@ private const val NUM_TOKEN = """(?:\d+\s+[½¼¾⅓⅔⅛]|\d+[½¼¾⅓⅔⅛]
 
 private val UNIT_LIST = listOf(
     "tablespoons", "tablespoon", "teaspoons", "teaspoon",
+    "chilogrammi", "chilogrammo", "millilitri", "millilitro",
+    "centilitri", "centilitro", "decilitri", "decilitro",
     "cucchiaini", "cucchiaino", "cucchiai", "cucchiaio",
     "bicchieri", "bicchiere", "mazzetti", "mazzetto",
     "spicchi", "spicchio", "rametti", "rametto",
@@ -964,12 +985,36 @@ private val UNIT_LIST = listOf(
     "bustine", "bustina", "scatole", "scatola",
     "lattine", "lattina", "pizzichi", "pizzico",
     "ciuffi", "ciuffo", "foglie", "foglia",
+    "grammi", "grammo", "litri", "litro", "chili", "chilo", "etti", "etto",
     "tazze", "tazza", "fette", "fetta",
     "pezzi", "pezzo", "prese", "presa",
     "fl oz", "pints", "pint", "cups", "cup",
     "tbsp", "tsp", "lbs", "lb", "oz",
     "latta", "pz", "kg", "mg", "gr", "ml", "cl", "dl", "lt", "g", "l"
 ).joinToString("|")
+
+private fun normalizeExtendedMetricUnit(
+    amount: Double?,
+    maxAmount: Double?,
+    unit: String
+): Triple<Double?, Double?, String> {
+    val low = unit.trim().lowercase().replace(Regex("""\s+"""), " ")
+    return when (low) {
+        "etto", "etti" -> {
+            val newAmt = amount?.let { (it * 100.0).takeIf { v -> v.isFinite() && v <= MAX_INGREDIENT_AMOUNT } }
+            val newMax = maxAmount?.let { (it * 100.0).takeIf { v -> v.isFinite() && v <= MAX_INGREDIENT_AMOUNT } }
+            if (amount != null && newAmt == null) Triple(amount, maxAmount, unit)
+            else Triple(newAmt, newMax, "g")
+        }
+        "grammo", "grammi" -> Triple(amount, maxAmount, "g")
+        "chilogrammo", "chilogrammi", "chilo", "chili" -> Triple(amount, maxAmount, "kg")
+        "litro", "litri" -> Triple(amount, maxAmount, "l")
+        "millilitro", "millilitri" -> Triple(amount, maxAmount, "ml")
+        "centilitro", "centilitri" -> Triple(amount, maxAmount, "cl")
+        "decilitro", "decilitri" -> Triple(amount, maxAmount, "dl")
+        else -> Triple(amount, maxAmount, unit)
+    }
+}
 
 private fun convertImperialToMetric(
     amount: Double?,
@@ -1098,6 +1143,34 @@ internal fun parseFractionToken(raw: String): Double? {
     return parsed?.takeIf { it.isFinite() && it >= 0.0 && it <= MAX_INGREDIENT_AMOUNT }
 }
 
+private val ITALIAN_WORD_NUMBERS: Map<String, Double> = mapOf(
+    "un" to 1.0,
+    "uno" to 1.0,
+    "una" to 1.0,
+    "un'" to 1.0,
+    "un’" to 1.0,
+    "due" to 2.0,
+    "tre" to 3.0,
+    "quattro" to 4.0,
+    "cinque" to 5.0,
+    "sei" to 6.0,
+    "sette" to 7.0,
+    "otto" to 8.0,
+    "nove" to 9.0,
+    "dieci" to 10.0,
+    "mezzo" to 0.5,
+    "mezza" to 0.5
+)
+
+private val WORD_NUM_TOKEN = """(?:un['’]|una|uno|un|due|tre|quattro|cinque|sei|sette|otto|nove|dieci|mezzo|mezza)"""
+
+private val WORD_ING_REGEX = Regex(
+    """^($WORD_NUM_TOKEN)(?:\s+|(?<=un['’]))(?:(?:di\s+)?($UNIT_LIST)(?=\s|$|\.)\.?\s+)?(.*)$""",
+    RegexOption.IGNORE_CASE
+)
+
+private val UN_PO_PREFIX_REGEX = Regex("""^un\s+p[oò]['’]?(?:\s+|$)""", RegexOption.IGNORE_CASE)
+
 fun parseIngredientLine(rawLine: String): Ingredient {
     val clean = rawLine.replace(Regex("""^[-*•]\s*"""), "").replace("**", "").trim()
     if (clean.isEmpty()) return Ingredient(name = "")
@@ -1111,13 +1184,13 @@ fun parseIngredientLine(rawLine: String): Ingredient {
     }
 
     val match = ING_REGEX.find(clean)
-    return if (match != null) {
+    if (match != null) {
         val rawAmt = parseFractionToken(match.groupValues[1])
         val rawMax = match.groupValues[2].takeIf { it.isNotBlank() }?.let { parseFractionToken(it) }
         val unit = match.groupValues[3].trim()
         val rawName = match.groupValues[4].trim()
         val name = rawName.replace(Regex("""^(?:di|d['’])\s*""", RegexOption.IGNORE_CASE), "").trim()
-        if (name.isEmpty() || rawAmt == null) {
+        return if (name.isEmpty() || rawAmt == null) {
             Ingredient(amount = null, unit = "", name = clean)
         } else {
             val (normMin, normMax) = if (rawMax != null && rawMax < rawAmt) {
@@ -1125,12 +1198,30 @@ fun parseIngredientLine(rawLine: String): Ingredient {
             } else {
                 rawAmt to rawMax
             }
-            val (finalAmt, finalMax, finalUnit) = convertImperialToMetric(normMin, normMax, unit)
+            val (extAmt, extMax, extUnit) = normalizeExtendedMetricUnit(normMin, normMax, unit)
+            val (finalAmt, finalMax, finalUnit) = convertImperialToMetric(extAmt, extMax, extUnit)
             Ingredient(amount = finalAmt, unit = finalUnit, name = name, maxAmount = finalMax)
         }
-    } else {
-        Ingredient(amount = null, unit = "", name = clean)
     }
+
+    // Fallback: Italian word quantities at start of ingredient line (e.g. "una cipolla", "due spicchi d'aglio", "mezzo limone")
+    if (!UN_PO_PREFIX_REGEX.containsMatchIn(clean)) {
+        val wordMatch = WORD_ING_REGEX.matchEntire(clean)
+        if (wordMatch != null) {
+            val rawWord = wordMatch.groupValues[1].lowercase()
+            val wordAmt = ITALIAN_WORD_NUMBERS[rawWord]
+            val unit = wordMatch.groupValues[2].trim()
+            val rawName = wordMatch.groupValues[3].trim()
+            val name = rawName.replace(Regex("""^(?:di|d['’])\s*""", RegexOption.IGNORE_CASE), "").trim()
+            if (wordAmt != null && name.isNotEmpty()) {
+                val (extAmt, extMax, extUnit) = normalizeExtendedMetricUnit(wordAmt, null, unit)
+                val (finalAmt, finalMax, finalUnit) = convertImperialToMetric(extAmt, extMax, extUnit)
+                return Ingredient(amount = finalAmt, unit = finalUnit, name = name, maxAmount = finalMax)
+            }
+        }
+    }
+
+    return Ingredient(amount = null, unit = "", name = clean)
 }
 
 private val STEP_UNIT_QUANTITY_REGEX = Regex(
@@ -1867,12 +1958,12 @@ fun createRecipeCopy(original: Recipe, nowMs: Long = System.currentTimeMillis())
 
 fun canonicalShoppingUnit(unit: String): String {
     return when (unit.trim().lowercase().trimEnd('.')) {
-        "gr", "g" -> "g"
-        "kg" -> "kg"
-        "ml" -> "ml"
-        "cl" -> "cl"
-        "dl" -> "dl"
-        "lt", "l" -> "l"
+        "gr", "g", "grammo", "grammi" -> "g"
+        "kg", "chilo", "chili", "chilogrammo", "chilogrammi" -> "kg"
+        "ml", "millilitro", "millilitri" -> "ml"
+        "cl", "centilitro", "centilitri" -> "cl"
+        "dl", "decilitro", "decilitri" -> "dl"
+        "lt", "l", "litro", "litri" -> "l"
         "cucchiaio", "cucchiai" -> "cucchiai"
         "cucchiaino", "cucchiaini" -> "cucchiaini"
         "spicchio", "spicchi" -> "spicchi"

@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -169,6 +170,7 @@ fun CookModeScreen(
     val scope = rememberCoroutineScope()
     val config = LocalConfiguration.current
     val isWideStage = config.screenWidthDp >= 600
+    val isCompactHeight = config.screenHeightDp < 480 || config.fontScale >= 1.3f
 
     var wakelockOn by rememberSaveable(recipe.id) { mutableStateOf(true) }
     var showRecipeNote by rememberSaveable(recipe.id) { mutableStateOf(false) }
@@ -377,7 +379,7 @@ fun CookModeScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = 12.dp, vertical = if (isCompactHeight) 2.dp else 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -510,7 +512,7 @@ fun CookModeScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
+                .padding(horizontal = 16.dp, vertical = if (isCompactHeight) 2.dp else 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -518,7 +520,7 @@ fun CookModeScreen(
                 val isCurrent = idx == pagerState.currentPage
                 val isDone = idx < pagerState.currentPage
                 val tickHeight by animateDpAsState(
-                    targetValue = if (isCurrent) 10.dp else 6.dp,
+                    targetValue = if (isCurrent) (if (isCompactHeight) 8.dp else 10.dp) else 5.dp,
                     animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
                     label = "tickHeight"
                 )
@@ -534,7 +536,7 @@ fun CookModeScreen(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp)
+                        .height(if (isCompactHeight) 28.dp else 48.dp)
                         .semantics {
                             contentDescription = "Passo ${idx + 1} di ${recipe.steps.size}"
                             selected = isCurrent
@@ -671,7 +673,7 @@ fun CookModeScreen(
             }
         }
 
-        // Swipeable Step Stage (adaptive 2-pane in landscape/tablet)
+        // Swipeable Step Stage (adaptive 2-pane in landscape/tablet + compact vertical padding on short screens)
         HorizontalPager(
             state = pagerState,
             modifier = Modifier.weight(1f)
@@ -681,7 +683,7 @@ fun CookModeScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(horizontal = 24.dp, vertical = 12.dp),
+                        .padding(horizontal = 24.dp, vertical = if (isCompactHeight) 4.dp else 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(24.dp)
                 ) {
                     Column(
@@ -689,7 +691,7 @@ fun CookModeScreen(
                             .weight(1.25f)
                             .fillMaxHeight()
                             .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.Center
+                        verticalArrangement = if (isCompactHeight) Arrangement.Top else Arrangement.Center
                     ) {
                         CookStepHeaderAndText(
                             recipe = recipe,
@@ -697,6 +699,7 @@ fun CookModeScreen(
                             pageIdx = pageIdx,
                             factor = factor,
                             isDark = isDark,
+                            compact = isCompactHeight,
                             onEditStepNote = { onEditStepNote(pageIdx) }
                         )
                     }
@@ -705,7 +708,7 @@ fun CookModeScreen(
                             .weight(0.95f)
                             .fillMaxHeight()
                             .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.Center
+                        verticalArrangement = if (isCompactHeight) Arrangement.Top else Arrangement.Center
                     ) {
                         CookStepIngredientsAndTimers(
                             recipe = recipe,
@@ -726,8 +729,8 @@ fun CookModeScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 22.dp, vertical = 16.dp),
-                    verticalArrangement = Arrangement.Center
+                        .padding(horizontal = 22.dp, vertical = if (isCompactHeight) 6.dp else 16.dp),
+                    verticalArrangement = if (isCompactHeight) Arrangement.Top else Arrangement.Center
                 ) {
                     CookStepHeaderAndText(
                         recipe = recipe,
@@ -735,10 +738,11 @@ fun CookModeScreen(
                         pageIdx = pageIdx,
                         factor = factor,
                         isDark = isDark,
+                        compact = isCompactHeight,
                         onEditStepNote = { onEditStepNote(pageIdx) }
                     )
                     if (step.ingIndices.isNotEmpty() || step.allDurationsSec.isNotEmpty()) {
-                        Spacer(Modifier.height(18.dp))
+                        Spacer(Modifier.height(if (isCompactHeight) 10.dp else 18.dp))
                         CookStepIngredientsAndTimers(
                             recipe = recipe,
                             step = step,
@@ -756,32 +760,36 @@ fun CookModeScreen(
             }
         }
 
-        // Messy-Hand Bottom Controls
+        // Messy-Hand Bottom Controls (single-row compact bar on landscape/split-screen/large-font)
         val currentStepObj = recipe.steps.getOrNull(pagerState.currentPage)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val isLast = pagerState.currentPage >= recipe.steps.size - 1
+        if (isCompactHeight) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Surface(
                     onClick = onOpenIngredientsSheet,
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f).height(48.dp)
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .semantics { contentDescription = "Ingredienti ${checkedIndices.size} su ${recipe.ingredients.size}" }
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Box(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text("Ingredienti", style = MaterialTheme.typography.labelLarge)
                         Text(
                             "${checkedIndices.size}/${recipe.ingredients.size}",
                             style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1
                         )
                     }
                 }
@@ -790,12 +798,13 @@ fun CookModeScreen(
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.height(48.dp)
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .semantics { contentDescription = if (!currentStepObj?.note.isNullOrBlank()) "Modifica appunto passo" else "Aggiungi appunto passo" }
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Box(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             Icons.Rounded.Lightbulb,
@@ -805,31 +814,21 @@ fun CookModeScreen(
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             },
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            if (!currentStepObj?.note.isNullOrBlank()) "Appunto" else "+ Appunto",
-                            style = MaterialTheme.typography.labelLarge
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 FilledTonalButton(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         scope.launch { pagerState.animateScrollToPage((pagerState.currentPage - 1).coerceAtLeast(0)) }
                     },
                     enabled = pagerState.currentPage > 0,
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.weight(1f).height(64.dp)
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = null)
-                    Text("Indietro", style = MaterialTheme.typography.titleMedium)
+                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = "Passo precedente")
                 }
-
-                val isLast = pagerState.currentPage >= recipe.steps.size - 1
                 Button(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -839,15 +838,113 @@ fun CookModeScreen(
                             scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
                         }
                     },
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.weight(1.55f).height(64.dp)
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                 ) {
                     Text(
                         if (isLast) "Finito" else "Prossimo",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null)
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        onClick = onOpenIngredientsSheet,
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Ingredienti", style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "${checkedIndices.size}/${recipe.ingredients.size}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = { onEditStepNote(pagerState.currentPage) },
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Lightbulb,
+                                contentDescription = null,
+                                tint = if (!currentStepObj?.note.isNullOrBlank()) {
+                                    if (isDark) Color(0xFFE9B95E) else Color(0xFF9C6B14)
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                if (!currentStepObj?.note.isNullOrBlank()) "Appunto" else "+ Appunto",
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FilledTonalButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            scope.launch { pagerState.animateScrollToPage((pagerState.currentPage - 1).coerceAtLeast(0)) }
+                        },
+                        enabled = pagerState.currentPage > 0,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 64.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = null)
+                        Text("Indietro", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+
+                    Button(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (isLast) {
+                                onFinishRecipe()
+                            } else {
+                                scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
+                            }
+                        },
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.weight(1.55f).heightIn(min = 64.dp)
+                    ) {
+                        Text(
+                            if (isLast) "Finito" else "Prossimo",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null)
+                    }
                 }
             }
         }
@@ -906,6 +1003,7 @@ private fun CookStepHeaderAndText(
     pageIdx: Int,
     factor: Double,
     isDark: Boolean,
+    compact: Boolean = false,
     onEditStepNote: () -> Unit
 ) {
     Row(
@@ -928,7 +1026,7 @@ private fun CookStepHeaderAndText(
         )
     }
 
-    Spacer(Modifier.height(14.dp))
+    Spacer(Modifier.height(if (compact) 6.dp else 14.dp))
 
     Text(
         scaleStepText(step.text, factor, recipe.ingredients),
@@ -936,10 +1034,11 @@ private fun CookStepHeaderAndText(
     )
 
     if (step.note.isNotBlank()) {
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(if (compact) 10.dp else 18.dp))
         PersonalNoteSurface(
             text = step.note,
             isDark = isDark,
+            compact = compact,
             onClick = onEditStepNote
         )
     }
