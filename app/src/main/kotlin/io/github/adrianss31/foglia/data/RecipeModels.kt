@@ -284,9 +284,9 @@ fun recordFrequentShoppingItem(
     nowMs: Long = System.currentTimeMillis(),
     maxSize: Int = 40
 ): List<ShoppingFrequentItem> {
-    val key = normalizeForSearch(item.name)
+    val key = normalizeShoppingNameKey(item.name)
     if (key.isEmpty()) return history
-    val existingIdx = history.indexOfFirst { normalizeForSearch(it.name) == key }
+    val existingIdx = history.indexOfFirst { normalizeShoppingNameKey(it.name) == key }
     val updated = if (existingIdx >= 0) {
         val prev = history[existingIdx]
         val merged = prev.copy(
@@ -323,16 +323,16 @@ fun suggestFrequentShoppingItems(
     limit: Int = 8
 ): List<ShoppingFrequentItem> {
     if (history.isEmpty() || limit <= 0) return emptyList()
-    // Exclude any item already in the shopping list (whether pending or already checked in cart)
-    val presentNames = activeShoppingItems
-        .mapTo(HashSet()) { normalizeForSearch(it.name) }
+    // Exclude any item already in the shopping list (whether pending or already checked in cart, matching singular/plural)
+    val presentKeys = activeShoppingItems
+        .mapTo(HashSet()) { normalizeShoppingNameKey(it.name) }
     val normQuery = normalizeForSearch(query)
     return history
         .filter { freq ->
-            val key = normalizeForSearch(freq.name)
+            val key = normalizeShoppingNameKey(freq.name)
             key.isNotEmpty() &&
-                key !in presentNames &&
-                (normQuery.isEmpty() || key.contains(normQuery))
+                key !in presentKeys &&
+                (normQuery.isEmpty() || normalizeForSearch(freq.name).contains(normQuery))
         }
         .sortedWith(
             compareByDescending<ShoppingFrequentItem> { it.count }
@@ -340,6 +340,20 @@ fun suggestFrequentShoppingItems(
         )
         .take(limit)
 }
+
+fun toggleSelectAllFiltered(
+    currentSelected: Set<String>,
+    filteredIds: Set<String>
+): Set<String> {
+    if (filteredIds.isEmpty()) return currentSelected
+    val allFilteredSelected = filteredIds.all { it in currentSelected }
+    return if (allFilteredSelected) currentSelected - filteredIds else currentSelected + filteredIds
+}
+
+fun computeHiddenSelectedCount(
+    selectedIds: Set<String>,
+    visibleFilteredIds: Set<String>
+): Int = selectedIds.count { it !in visibleFilteredIds }
 
 fun resolveResumeCookShortcutTarget(
     recipes: List<Recipe>,
@@ -372,7 +386,8 @@ data class FogliaUserPrefs(
     val cookStepMap: Map<String, Int> = emptyMap(),
     val lastActiveCookRecipeId: String? = null,
     val ttsSpeechRate: Float = 1.0f,
-    val frequentShoppingItems: List<ShoppingFrequentItem> = emptyList()
+    val frequentShoppingItems: List<ShoppingFrequentItem> = emptyList(),
+    val notifPermissionRequested: Boolean = false
 )
 
 fun stepIngredientKey(stepIndex: Int, ingIndex: Int): String = "$stepIndex:$ingIndex"
@@ -442,13 +457,13 @@ fun computeAddToShoppingPreselection(
 ): Pair<Set<Int>, Map<Int, ShoppingPreselectSkipReason>> {
     val activeListNames = existingShoppingItems
         .filter { !it.checked }
-        .mapTo(HashSet()) { normalizeForSearch(it.name) }
+        .mapTo(HashSet()) { normalizeShoppingNameKey(it.name) }
     val preselected = linkedSetOf<Int>()
     val skippedReasons = linkedMapOf<Int, ShoppingPreselectSkipReason>()
     recipe.ingredients.forEachIndexed { idx, ing ->
         when {
             idx in checkedIndices -> skippedReasons[idx] = ShoppingPreselectSkipReason.CHECKED_IN_RECIPE
-            normalizeForSearch(ing.name) in activeListNames -> skippedReasons[idx] = ShoppingPreselectSkipReason.ALREADY_IN_LIST
+            normalizeShoppingNameKey(ing.name) in activeListNames -> skippedReasons[idx] = ShoppingPreselectSkipReason.ALREADY_IN_LIST
             else -> preselected += idx
         }
     }
@@ -1063,7 +1078,7 @@ private val ING_REGEX = Regex(
 )
 
 private val QB_PREFIX_REGEX = Regex("""^(?:q\.?\s*b\.?|quanto\s+basta)\s+(?:di\s+)?(.+)$""", RegexOption.IGNORE_CASE)
-private val QB_SUFFIX_REGEX = Regex("""^(.+?)\s*(?:,\s*|\s+)(?:q\.?\s*b\.?|quanto\s+basta)\.?$""", RegexOption.IGNORE_CASE)
+private val QB_SUFFIX_REGEX = Regex("""^(.+?)\s*(?:[,:]\s*|\s+)(?:q\.?\s*b\.?|quanto\s+basta)\.?$""", RegexOption.IGNORE_CASE)
 
 private val BRACKET_RANGE_TIMER_REGEX = Regex(
     """\[timer:\s*(\d+)\s*(?:[-–—]|a|e)\s*(\d+)\s*(ore|ora|h|minuti|minuto|min|secondi|secondo|sec)\]""",
@@ -1171,16 +1186,26 @@ private val WORD_ING_REGEX = Regex(
 
 private val UN_PO_PREFIX_REGEX = Regex("""^un\s+p[oò]['’]?(?:\s+|$)""", RegexOption.IGNORE_CASE)
 
+private val COLON_QTY_ONLY_REGEX = Regex(
+    """^($NUM_TOKEN)(?:\s*[-–—]\s*($NUM_TOKEN))?\s*(?:($UNIT_LIST)\.?)?$""",
+    RegexOption.IGNORE_CASE
+)
+
+private val COLON_WORD_QTY_ONLY_REGEX = Regex(
+    """^($WORD_NUM_TOKEN)(?:\s+($UNIT_LIST)\.?)?$""",
+    RegexOption.IGNORE_CASE
+)
+
 fun parseIngredientLine(rawLine: String): Ingredient {
     val clean = rawLine.replace(Regex("""^[-*•]\s*"""), "").replace("**", "").trim()
     if (clean.isEmpty()) return Ingredient(name = "")
 
-    // Handle "q.b. sale" or "sale q.b."
+    // Handle "q.b. sale", "sale q.b.", or "Sale: q.b."
     QB_PREFIX_REGEX.matchEntire(clean)?.let { m ->
-        return Ingredient(amount = null, unit = "q.b.", name = m.groupValues[1].trim())
+        return Ingredient(amount = null, unit = "q.b.", name = m.groupValues[1].trim().trimEnd(':'))
     }
     QB_SUFFIX_REGEX.matchEntire(clean)?.let { m ->
-        return Ingredient(amount = null, unit = "q.b.", name = m.groupValues[1].trim().trimEnd(','))
+        return Ingredient(amount = null, unit = "q.b.", name = m.groupValues[1].trim().trimEnd(',', ':'))
     }
 
     val match = ING_REGEX.find(clean)
@@ -1217,6 +1242,35 @@ fun parseIngredientLine(rawLine: String): Ingredient {
                 val (extAmt, extMax, extUnit) = normalizeExtendedMetricUnit(wordAmt, null, unit)
                 val (finalAmt, finalMax, finalUnit) = convertImperialToMetric(extAmt, extMax, extUnit)
                 return Ingredient(amount = finalAmt, unit = finalUnit, name = name, maxAmount = finalMax)
+            }
+        }
+    }
+
+    // Fallback: "Nome: quantità [unità]" (e.g. "Farina 00: 500 g", "Uova: 3", "Latte: 500 ml")
+    val colonIdx = clean.indexOf(':')
+    if (colonIdx > 0 && colonIdx < clean.lastIndex) {
+        val namePart = clean.substring(0, colonIdx).trim()
+        val qtyPart = clean.substring(colonIdx + 1).trim()
+        if (namePart.isNotEmpty() && qtyPart.isNotEmpty()) {
+            COLON_QTY_ONLY_REGEX.matchEntire(qtyPart)?.let { cm ->
+                val rawAmt = parseFractionToken(cm.groupValues[1])
+                val rawMax = cm.groupValues[2].takeIf { it.isNotBlank() }?.let { parseFractionToken(it) }
+                val unit = cm.groupValues[3].trim()
+                if (rawAmt != null) {
+                    val (normMin, normMax) = if (rawMax != null && rawMax < rawAmt) rawMax to rawAmt else rawAmt to rawMax
+                    val (extAmt, extMax, extUnit) = normalizeExtendedMetricUnit(normMin, normMax, unit)
+                    val (finalAmt, finalMax, finalUnit) = convertImperialToMetric(extAmt, extMax, extUnit)
+                    return Ingredient(amount = finalAmt, unit = finalUnit, name = namePart, maxAmount = finalMax)
+                }
+            }
+            COLON_WORD_QTY_ONLY_REGEX.matchEntire(qtyPart)?.let { wm ->
+                val wordAmt = ITALIAN_WORD_NUMBERS[wm.groupValues[1].lowercase()]
+                val unit = wm.groupValues[2].trim()
+                if (wordAmt != null) {
+                    val (extAmt, extMax, extUnit) = normalizeExtendedMetricUnit(wordAmt, null, unit)
+                    val (finalAmt, finalMax, finalUnit) = convertImperialToMetric(extAmt, extMax, extUnit)
+                    return Ingredient(amount = finalAmt, unit = finalUnit, name = namePart, maxAmount = finalMax)
+                }
             }
         }
     }
@@ -2045,9 +2099,26 @@ private fun formatMergedUnitAndAmounts(
     return Triple(baseAmount, baseMax, displayUnit)
 }
 
+private val SHOPPING_TOKEN_REGEX = Regex("""[\p{L}\d]+""")
+
+private fun shoppingTokenStem(token: String): String = when {
+    token.length >= 5 && (token.endsWith("ghi") || token.endsWith("ghe")) -> token.dropLast(2)
+    token.length >= 5 && (token.endsWith("chi") || token.endsWith("che")) -> token.dropLast(2)
+    token.length >= 5 && token.endsWith("io") -> token.dropLast(2)
+    else -> italianWordStem(token)
+}
+
+fun normalizeShoppingNameKey(name: String): String {
+    val norm = normalizeForSearch(name)
+    if (norm.isEmpty()) return ""
+    return SHOPPING_TOKEN_REGEX.findAll(norm)
+        .map { shoppingTokenStem(it.value) }
+        .joinToString(" ")
+}
+
 fun normalizeShoppingKey(name: String, unit: String): Pair<String, String> {
     val canon = canonicalShoppingUnit(unit)
-    return normalizeForSearch(name) to unitMergeFamily(canon)
+    return normalizeShoppingNameKey(name) to unitMergeFamily(canon)
 }
 
 fun mergeShoppingItems(existing: List<ShoppingItem>, incoming: List<ShoppingItem>): List<ShoppingItem> {
@@ -2060,9 +2131,9 @@ fun mergeShoppingItems(existing: List<ShoppingItem>, incoming: List<ShoppingItem
         // Exact (name, family) match first; otherwise let quantified items absorb q.b. (in either order)
         val idx = result.indexOfFirst { normalizeShoppingKey(it.name, it.unit) == key }.takeIf { it >= 0 }
             ?: if (incomingCanon == "q.b.") {
-                result.indexOfFirst { normalizeForSearch(it.name) == normName }
+                result.indexOfFirst { normalizeShoppingNameKey(it.name) == normName }
             } else {
-                result.indexOfFirst { normalizeForSearch(it.name) == normName && canonicalShoppingUnit(it.unit) == "q.b." }
+                result.indexOfFirst { normalizeShoppingNameKey(it.name) == normName && canonicalShoppingUnit(it.unit) == "q.b." }
             }
 
         if (idx >= 0) {
@@ -2114,7 +2185,18 @@ fun mergeShoppingItems(existing: List<ShoppingItem>, incoming: List<ShoppingItem
             )
             val addedPositiveQuantity = (incAmt != null && incAmt > 0.0) || (incMax != null && incMax > 0.0)
             val nextChecked = if (prev.checked && !addedPositiveQuantity) true else false
+            // Prefer plural/multi-unit display name when merging e.g. "1 Uovo" + "2 Uova" -> "3 Uova"
+            val displayName = if (
+                finalAmount != null && finalAmount > 1.0 &&
+                prev.amount != null && prev.amount <= 1.0 &&
+                item.amount != null && item.amount > 1.0
+            ) {
+                item.name
+            } else {
+                prev.name
+            }
             result[idx] = prev.copy(
+                name = displayName,
                 amount = finalAmount,
                 maxAmount = finalMax,
                 unit = finalUnit,

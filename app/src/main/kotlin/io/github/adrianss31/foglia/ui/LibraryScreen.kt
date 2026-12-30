@@ -98,9 +98,11 @@ import io.github.adrianss31.foglia.data.ActiveTimer
 import io.github.adrianss31.foglia.data.LibrarySortOrder
 import io.github.adrianss31.foglia.data.Recipe
 import io.github.adrianss31.foglia.data.collectNormalizedLibraryTags
+import io.github.adrianss31.foglia.data.computeHiddenSelectedCount
 import io.github.adrianss31.foglia.data.matchesRecipeSearch
 import io.github.adrianss31.foglia.data.recipeHasNormalizedTag
 import io.github.adrianss31.foglia.data.sortRecipesByName
+import io.github.adrianss31.foglia.data.toggleSelectAllFiltered
 import io.github.adrianss31.foglia.ui.theme.categoryColor
 import kotlinx.coroutines.flow.StateFlow
 
@@ -145,7 +147,11 @@ fun LibraryScreen(
     var selectedTag by rememberSaveable { mutableStateOf<String?>(null) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
-    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedIdsList by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    val selectedIds = remember(selectedIdsList) { selectedIdsList.toSet() }
+    fun setSelectedIds(next: Set<String>) {
+        selectedIdsList = next.toList()
+    }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
 
     val selectionMode = selectedIds.isNotEmpty()
@@ -160,36 +166,12 @@ fun LibraryScreen(
         if (selectedIds.isNotEmpty()) {
             val validIds = scopedRecipes.mapTo(HashSet()) { it.id }
             val next = selectedIds.intersect(validIds)
-            if (next != selectedIds) selectedIds = next
+            if (next != selectedIds) setSelectedIds(next)
         }
     }
 
     BackHandler(enabled = selectionMode) {
-        selectedIds = emptySet()
-    }
-
-    if (showBatchDeleteConfirm && selectedIds.isNotEmpty()) {
-        val count = selectedIds.size
-        AlertDialog(
-            onDismissRequest = { showBatchDeleteConfirm = false },
-            title = { Text(if (count == 1) "Eliminare 1 ricetta?" else "Eliminare $count ricette?") },
-            text = { Text("Potrai annullare subito dalla barra in basso.") },
-            confirmButton = {
-                Button(onClick = {
-                    val toDelete = selectedIds
-                    showBatchDeleteConfirm = false
-                    selectedIds = emptySet()
-                    onBatchDelete(toDelete)
-                }) {
-                    Text("Elimina")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showBatchDeleteConfirm = false }) {
-                    Text("Annulla")
-                }
-            }
-        )
+        setSelectedIds(emptySet())
     }
 
     val availableTags = remember(scopedRecipes) {
@@ -254,8 +236,42 @@ fun LibraryScreen(
         }
     }
 
+    val filteredIdSet = remember(filtered) { filtered.mapTo(HashSet()) { it.id } }
+    val hiddenSelectedCount = remember(selectedIds, filteredIdSet) {
+        computeHiddenSelectedCount(selectedIds, filteredIdSet)
+    }
+
+    if (showBatchDeleteConfirm && selectedIds.isNotEmpty()) {
+        val count = selectedIds.size
+        val confirmBody = if (hiddenSelectedCount > 0) {
+            "Include $hiddenSelectedCount ${if (hiddenSelectedCount == 1) "ricetta non visibile" else "ricette non visibili"} col filtro attivo. Potrai annullare subito dalla barra in basso."
+        } else {
+            "Potrai annullare subito dalla barra in basso."
+        }
+        AlertDialog(
+            onDismissRequest = { showBatchDeleteConfirm = false },
+            title = { Text(if (count == 1) "Eliminare 1 ricetta?" else "Eliminare $count ricette?") },
+            text = { Text(confirmBody) },
+            confirmButton = {
+                Button(onClick = {
+                    val toDelete = selectedIds
+                    showBatchDeleteConfirm = false
+                    setSelectedIds(emptySet())
+                    onBatchDelete(toDelete)
+                }) {
+                    Text("Elimina")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchDeleteConfirm = false }) {
+                    Text("Annulla")
+                }
+            }
+        )
+    }
+
     fun toggleSelection(recipeId: String) {
-        selectedIds = if (recipeId in selectedIds) selectedIds - recipeId else selectedIds + recipeId
+        setSelectedIds(if (recipeId in selectedIds) selectedIds - recipeId else selectedIds + recipeId)
     }
 
     Column(
@@ -285,27 +301,36 @@ fun LibraryScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { selectedIds = emptySet() }) {
+                        IconButton(onClick = { setSelectedIds(emptySet()) }) {
                             Icon(Icons.Rounded.Close, contentDescription = "Chiudi selezione")
                         }
-                        Text(
-                            text = "${selectedIds.size}",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Column {
+                            Text(
+                                text = "${selectedIds.size}",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (hiddenSelectedCount > 0) {
+                                Text(
+                                    text = "$hiddenSelectedCount fuori filtro",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                            }
+                        }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         IconButton(onClick = {
-                            selectedIds = if (allFilteredSelected) emptySet() else filtered.mapTo(HashSet()) { it.id }
+                            setSelectedIds(toggleSelectAllFiltered(selectedIds, filteredIdSet))
                         }) {
                             Icon(
                                 Icons.Rounded.SelectAll,
-                                contentDescription = if (allFilteredSelected) "Deseleziona tutte" else "Seleziona tutte"
+                                contentDescription = if (allFilteredSelected) "Deseleziona visibili" else "Seleziona visibili"
                             )
                         }
                         IconButton(onClick = {
                             val ids = selectedIds
-                            selectedIds = emptySet()
+                            setSelectedIds(emptySet())
                             onBatchSetFavorite(ids, anyNotFavorite)
                         }) {
                             Icon(
@@ -315,14 +340,14 @@ fun LibraryScreen(
                         }
                         IconButton(onClick = {
                             val ids = selectedIds
-                            selectedIds = emptySet()
+                            setSelectedIds(emptySet())
                             onBatchAddToShopping(ids)
                         }) {
                             Icon(Icons.Rounded.AddShoppingCart, contentDescription = "Aggiungi alla lista spesa")
                         }
                         IconButton(onClick = {
                             val ids = selectedIds
-                            selectedIds = emptySet()
+                            setSelectedIds(emptySet())
                             onBatchSetArchived(ids, !viewingArchive)
                         }) {
                             Icon(

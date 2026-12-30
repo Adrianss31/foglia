@@ -30,6 +30,7 @@ import io.github.adrianss31.foglia.data.mergeBackupRecipes
 import io.github.adrianss31.foglia.data.mergeShoppingItems
 import io.github.adrianss31.foglia.data.normalizeAisleOverrideKey
 import io.github.adrianss31.foglia.data.normalizeForSearch
+import io.github.adrianss31.foglia.data.normalizeShoppingNameKey
 import io.github.adrianss31.foglia.data.parseManualShoppingItem
 import io.github.adrianss31.foglia.data.recordFrequentShoppingItem
 import io.github.adrianss31.foglia.data.reinsertRecipeSurgically
@@ -151,6 +152,9 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     private val _frequentShoppingItems = MutableStateFlow<List<ShoppingFrequentItem>>(emptyList())
     val frequentShoppingItems: StateFlow<List<ShoppingFrequentItem>> = _frequentShoppingItems.asStateFlow()
 
+    private val _notifPermissionRequested = MutableStateFlow(false)
+    val notifPermissionRequested: StateFlow<Boolean> = _notifPermissionRequested.asStateFlow()
+
     private val _shoppingItems = MutableStateFlow<List<ShoppingItem>>(emptyList())
     val shoppingItems: StateFlow<List<ShoppingItem>> = _shoppingItems.asStateFlow()
 
@@ -195,7 +199,8 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         TimerManager.ensureInitialized(appCtx)
         // Load lightweight prefs & shopping list synchronously before UI is interactive so user
         // actions right after cold start can never overwrite persisted state with empty defaults.
-        val initialPrefs = repo.loadPrefsSync()
+        val prefsLoad = repo.loadPrefsWithStatusSync()
+        val initialPrefs = prefsLoad.value
         _darkThemeOverride.value = initialPrefs.darkThemeOverride
         _servingsMap.value = initialPrefs.servingsMap
         _checkedIngs.value = initialPrefs.checkedIngs
@@ -208,7 +213,18 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         _lastActiveCookRecipeId.value = initialPrefs.lastActiveCookRecipeId
         _ttsSpeechRate.value = initialPrefs.ttsSpeechRate.coerceIn(0.5f, 2.0f)
         _frequentShoppingItems.value = initialPrefs.frequentShoppingItems
-        _shoppingItems.value = repo.loadShoppingListSync()
+        _notifPermissionRequested.value = initialPrefs.notifPermissionRequested
+        val shoppingLoad = repo.loadShoppingListWithStatusSync()
+        _shoppingItems.value = shoppingLoad.value
+
+        val corruptedParts = buildList {
+            if (prefsLoad.resetDueToCorruption) add("preferenze")
+            if (shoppingLoad.resetDueToCorruption) add("lista spesa")
+            if (TimerManager.lastInitResetDueToCorruption) add("timer")
+        }
+        if (corruptedParts.isNotEmpty()) {
+            showSnackbar("Dati danneggiati (${corruptedParts.joinToString(", ")}): ripristinati ai valori predefiniti")
+        }
 
         viewModelScope.launch {
             val result = repo.loadRecipes()
@@ -251,7 +267,8 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
             cookStepMap = _cookStepMap.value,
             lastActiveCookRecipeId = _lastActiveCookRecipeId.value,
             ttsSpeechRate = _ttsSpeechRate.value,
-            frequentShoppingItems = _frequentShoppingItems.value
+            frequentShoppingItems = _frequentShoppingItems.value,
+            notifPermissionRequested = _notifPermissionRequested.value
         )
         viewModelScope.launch {
             prefsSaveMutex.withLock {
@@ -426,6 +443,12 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         val clamped = rate.coerceIn(0.5f, 2.0f)
         if (_ttsSpeechRate.value == clamped) return
         _ttsSpeechRate.value = clamped
+        persistPrefs()
+    }
+
+    fun markNotifPermissionRequested() {
+        if (_notifPermissionRequested.value) return
+        _notifPermissionRequested.value = true
         persistPrefs()
     }
 
@@ -996,8 +1019,8 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun addFrequentShoppingItem(freq: ShoppingFrequentItem) {
-        val key = normalizeForSearch(freq.name)
-        val alreadyInList = _shoppingItems.value.any { normalizeForSearch(it.name) == key }
+        val key = normalizeShoppingNameKey(freq.name)
+        val alreadyInList = _shoppingItems.value.any { normalizeShoppingNameKey(it.name) == key }
         if (alreadyInList) {
             showSnackbar("${freq.name} è già nella lista della spesa")
             return

@@ -32,6 +32,12 @@ import kotlin.concurrent.withLock
 import kotlin.math.max
 import kotlin.math.roundToInt
 
+data class StorageLoadResult<T>(
+    val value: T,
+    val recoveredFromBackup: Boolean = false,
+    val resetDueToCorruption: Boolean = false
+)
+
 data class RecipesLoadResult(
     val recipes: List<Recipe>,
     val recoveredFromBackup: Boolean = false,
@@ -140,6 +146,46 @@ internal object AtomicJsonStorage {
         }
 
         return null to false
+    }
+
+    fun <T> readWithQuarantineFallback(
+        target: File,
+        defaultValue: T,
+        decode: (String) -> T,
+        onError: (String, Throwable) -> Unit = { _, _ -> },
+        nowMs: Long = System.currentTimeMillis()
+    ): StorageLoadResult<T> {
+        val bak = backupFileFor(target)
+        if (!target.exists() && !bak.exists()) {
+            return StorageLoadResult(value = defaultValue)
+        }
+        val (decoded, fromBackup) = readWithBackupFallback(
+            target = target,
+            decode = decode,
+            onError = onError
+        )
+        if (decoded != null) {
+            if (fromBackup && bak.exists()) {
+                // Heal primary from valid backup without overwriting the backup
+                runCatching {
+                    val content = bak.readText(Charsets.UTF_8)
+                    writeAtomically(target, content, keepBackup = false)
+                }.onFailure { onError("Failed to heal ${target.name} from backup", it) }
+            }
+            return StorageLoadResult(value = decoded, recoveredFromBackup = fromBackup)
+        }
+
+        // Quarantine corrupted primary file so subsequent saves never overwrite .bak with corrupt data
+        if (target.exists()) {
+            val quarantine = File(target.parentFile, "${target.name}.corrupt-$nowMs")
+            runCatching {
+                if (!target.renameTo(quarantine)) {
+                    target.copyTo(quarantine, overwrite = true)
+                    target.delete()
+                }
+            }.onFailure { onError("Failed to quarantine corrupted ${target.name}", it) }
+        }
+        return StorageLoadResult(value = defaultValue, resetDueToCorruption = true)
     }
 
     fun loadRecipesFromFile(
@@ -404,17 +450,15 @@ class FogliaRepository(private val context: Context) {
         }.onFailure { logError("Failed to save recipes", it) }
     }
 
-    fun loadPrefsSync(): FogliaUserPrefs {
-        if (!prefsFile.exists() && !AtomicJsonStorage.backupFileFor(prefsFile).exists()) {
-            return FogliaUserPrefs()
-        }
-        val (decoded, _) = AtomicJsonStorage.readWithBackupFallback(
+    fun loadPrefsWithStatusSync(): StorageLoadResult<FogliaUserPrefs> =
+        AtomicJsonStorage.readWithQuarantineFallback(
             target = prefsFile,
+            defaultValue = FogliaUserPrefs(),
             decode = { json.decodeFromString<FogliaUserPrefs>(it) },
             onError = ::logError
         )
-        return decoded ?: FogliaUserPrefs()
-    }
+
+    fun loadPrefsSync(): FogliaUserPrefs = loadPrefsWithStatusSync().value
 
     suspend fun loadPrefs(): FogliaUserPrefs = withContext(Dispatchers.IO) {
         loadPrefsSync()
@@ -426,17 +470,15 @@ class FogliaRepository(private val context: Context) {
         }.onFailure { logError("Failed to save prefs", it) }
     }
 
-    fun loadShoppingListSync(): List<ShoppingItem> {
-        if (!shoppingFile.exists() && !AtomicJsonStorage.backupFileFor(shoppingFile).exists()) {
-            return emptyList()
-        }
-        val (decoded, _) = AtomicJsonStorage.readWithBackupFallback(
+    fun loadShoppingListWithStatusSync(): StorageLoadResult<List<ShoppingItem>> =
+        AtomicJsonStorage.readWithQuarantineFallback(
             target = shoppingFile,
+            defaultValue = emptyList(),
             decode = { json.decodeFromString<List<ShoppingItem>>(it) },
             onError = ::logError
         )
-        return decoded ?: emptyList()
-    }
+
+    fun loadShoppingListSync(): List<ShoppingItem> = loadShoppingListWithStatusSync().value
 
     suspend fun loadShoppingList(): List<ShoppingItem> = withContext(Dispatchers.IO) {
         loadShoppingListSync()
@@ -448,21 +490,19 @@ class FogliaRepository(private val context: Context) {
         }.onFailure { logError("Failed to save shopping list", it) }
     }
 
-    fun loadTimersSync(): List<ActiveTimer> {
-        if (!timersFile.exists() && !AtomicJsonStorage.backupFileFor(timersFile).exists()) {
-            return emptyList()
-        }
-        val (decoded, _) = AtomicJsonStorage.readWithBackupFallback(
+    fun loadTimersWithStatusSync(): StorageLoadResult<List<ActiveTimer>> =
+        AtomicJsonStorage.readWithQuarantineFallback(
             target = timersFile,
+            defaultValue = emptyList(),
             decode = { json.decodeFromString<List<ActiveTimer>>(it) },
             onError = ::logError
         )
-        return decoded ?: emptyList()
-    }
 
-    fun saveTimersSync(timers: List<ActiveTimer>): Result<Unit> {
+    fun loadTimersSync(): List<ActiveTimer> = loadTimersWithStatusSync().value
+
+    fun saveTimersSync(timers: List<ActiveTimer>, keepBackup: Boolean = true): Result<Unit> {
         return runCatching {
-            AtomicJsonStorage.writeAtomically(timersFile, json.encodeToString(timers), keepBackup = true)
+            AtomicJsonStorage.writeAtomically(timersFile, json.encodeToString(timers), keepBackup = keepBackup)
         }.onFailure { logError("Failed to save timers", it) }
     }
 

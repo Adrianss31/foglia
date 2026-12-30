@@ -71,6 +71,12 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+            Intent.ACTION_PROCESS_TEXT -> {
+                val selected = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
+                if (!selected.isNullOrBlank()) {
+                    viewModel.onSharedTextReceived(selected)
+                }
+            }
             ACTION_IMPORT_AI -> viewModel.onShortcutActionReceived("import_ai")
             ACTION_SHOPPING -> viewModel.onShortcutActionReceived("shopping")
             ACTION_TONIGHT -> viewModel.onShortcutActionReceived("tonight")

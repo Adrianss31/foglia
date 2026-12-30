@@ -2531,4 +2531,154 @@ class FogliaReliabilityTest {
         // Returns null when no active in-progress recipe exists
         assertNull(resolveResumeCookShortcutTarget(listOf(rArch), mapOf("r3" to 1), lastActiveRecipeId = "r3"))
     }
+
+    // --- Issue #154: Multi-select with active filter preserves off-filter selection & counts hidden ---
+
+    @Test
+    fun toggleSelectAllFiltered_preservesOffFilterSelectionAndCountsHidden() {
+        val current = setOf("primi_1", "primi_2")
+        val dolciFiltered = setOf("dolci_1", "dolci_2")
+
+        // Selecting all in Dolci adds them without discarding Primi selections
+        val added = toggleSelectAllFiltered(current, dolciFiltered)
+        assertEquals(setOf("primi_1", "primi_2", "dolci_1", "dolci_2"), added)
+        assertEquals(2, computeHiddenSelectedCount(added, dolciFiltered))
+
+        // Deselecting all in Dolci removes ONLY Dolci items, keeping Primi selections intact
+        val removed = toggleSelectAllFiltered(added, dolciFiltered)
+        assertEquals(setOf("primi_1", "primi_2"), removed)
+        assertEquals(2, computeHiddenSelectedCount(removed, dolciFiltered))
+    }
+
+    // --- Issue #156: Shopping list merges singular/plural Italian ingredients without false positives ---
+
+    @Test
+    fun shoppingMergeAndPreselection_unifiesItalianSingularPluralWithoutFalsePositives() {
+        // 1 Uovo + 2 Uova -> 3 Uova
+        val eggs = mergeShoppingItems(
+            listOf(ShoppingItem(id = "1", name = "Uovo", amount = 1.0, unit = "")),
+            listOf(ShoppingItem(id = "2", name = "Uova", amount = 2.0, unit = ""))
+        )
+        assertEquals(1, eggs.size)
+        assertEquals(3.0, eggs[0].amount!!, 0.01)
+        assertEquals("Uova", eggs[0].name)
+
+        // Cipolla + Cipolle & Fungo + Funghi merge cleanly
+        val onions = mergeShoppingItems(
+            listOf(ShoppingItem(id = "1", name = "Cipolla", amount = 1.0, unit = "")),
+            listOf(ShoppingItem(id = "2", name = "Cipolle", amount = 2.0, unit = ""))
+        )
+        assertEquals(1, onions.size)
+        assertEquals(3.0, onions[0].amount!!, 0.01)
+
+        val mushrooms = mergeShoppingItems(
+            listOf(ShoppingItem(id = "1", name = "Fungo", amount = 100.0, unit = "g")),
+            listOf(ShoppingItem(id = "2", name = "Funghi", amount = 200.0, unit = "g"))
+        )
+        assertEquals(1, mushrooms.size)
+        assertEquals(300.0, mushrooms[0].amount!!, 0.01)
+
+        // False-positive guard: Pepe and Peperone stay separate
+        val pepeVsPeperone = mergeShoppingItems(
+            listOf(ShoppingItem(id = "1", name = "Pepe", amount = 5.0, unit = "g")),
+            listOf(ShoppingItem(id = "2", name = "Peperone", amount = 1.0, unit = ""))
+        )
+        assertEquals(2, pepeVsPeperone.size)
+
+        // Preselection & frequent suggestions recognize singular/plural as the same item
+        val recipe = Recipe(id = "r1", title = "Frittata", ingredients = listOf(Ingredient(2.0, "", "Uova")))
+        val (_, skipped) = computeAddToShoppingPreselection(
+            recipe = recipe,
+            checkedIndices = emptySet(),
+            existingShoppingItems = listOf(ShoppingItem(id = "s1", name = "Uovo", amount = 1.0))
+        )
+        assertEquals(ShoppingPreselectSkipReason.ALREADY_IN_LIST, skipped[0])
+
+        val freqHistory = listOf(ShoppingFrequentItem(name = "Limoni", count = 3))
+        val freqSuggestions = suggestFrequentShoppingItems(
+            history = freqHistory,
+            activeShoppingItems = listOf(ShoppingItem(id = "s2", name = "Limone", checked = true))
+        )
+        assertTrue(freqSuggestions.isEmpty())
+    }
+
+    // --- Issue #157: Parser handles "Name: quantity [unit]" format ---
+
+    @Test
+    fun parseIngredientLine_handlesNameColonQuantityFormatWithoutBreakingPlainNumbersOrSubheaders() {
+        val farina = parseIngredientLine("- Farina 00: 500 g")
+        assertEquals(500.0, farina.amount!!, 0.01)
+        assertEquals("g", farina.unit)
+        assertEquals("Farina 00", farina.name)
+
+        val uova = parseIngredientLine("- Uova: 3")
+        assertEquals(3.0, uova.amount!!, 0.01)
+        assertEquals("", uova.unit)
+        assertEquals("Uova", uova.name)
+
+        val latte = parseIngredientLine("Latte: 500 ml")
+        assertEquals(500.0, latte.amount!!, 0.01)
+        assertEquals("ml", latte.unit)
+        assertEquals("Latte", latte.name)
+
+        val sale = parseIngredientLine("- Sale: q.b.")
+        assertNull(sale.amount)
+        assertEquals("q.b.", sale.unit)
+        assertEquals("Sale", sale.name)
+
+        // Plain ingredient containing number without colon stays untouched
+        val plainFarina = parseIngredientLine("Farina 00")
+        assertNull(plainFarina.amount)
+        assertEquals("Farina 00", plainFarina.name)
+
+        // Subheader ending with colon is still recognized as subheader
+        assertTrue(isIngredientSubheader("Per la crema:"))
+    }
+
+    // --- Issue #158: Quarantine & notification when prefs/shopping/timers are corrupted ---
+
+    @Test
+    fun readWithQuarantineFallback_healsFromValidBakAndQuarantinesCorruptPrimary() {
+        val dir = tempFolder.newFolder("quarantine_test")
+
+        // 1) Missing file -> normal default, no corruption flag
+        val missing = File(dir, "missing.json")
+        val missingRes = AtomicJsonStorage.readWithQuarantineFallback(
+            target = missing,
+            defaultValue = listOf("default"),
+            decode = { json.decodeFromString<List<String>>(it) }
+        )
+        assertEquals(listOf("default"), missingRes.value)
+        assertFalse(missingRes.recoveredFromBackup)
+        assertFalse(missingRes.resetDueToCorruption)
+
+        // 2) Corrupt primary + valid .bak -> recovers from .bak and heals primary
+        val recoverable = File(dir, "prefs.json").apply { writeText("{CORRUPT") }
+        val validBak = AtomicJsonStorage.backupFileFor(recoverable).apply { writeText("""["ok"]""") }
+        val recoveredRes = AtomicJsonStorage.readWithQuarantineFallback(
+            target = recoverable,
+            defaultValue = emptyList<String>(),
+            decode = { json.decodeFromString<List<String>>(it) }
+        )
+        assertEquals(listOf("ok"), recoveredRes.value)
+        assertTrue(recoveredRes.recoveredFromBackup)
+        assertFalse(recoveredRes.resetDueToCorruption)
+        assertEquals("""["ok"]""", recoverable.readText())
+        assertTrue(validBak.exists())
+
+        // 3) Corrupt primary + corrupt .bak -> quarantines primary and reports resetDueToCorruption
+        val unrecoverable = File(dir, "timers.json").apply { writeText("{BROKEN") }
+        val corruptBak = AtomicJsonStorage.backupFileFor(unrecoverable).apply { writeText("{ALSO_BROKEN") }
+        val corruptRes = AtomicJsonStorage.readWithQuarantineFallback(
+            target = unrecoverable,
+            defaultValue = emptyList<String>(),
+            decode = { json.decodeFromString<List<String>>(it) },
+            nowMs = 12345L
+        )
+        assertEquals(emptyList<String>(), corruptRes.value)
+        assertTrue(corruptRes.resetDueToCorruption)
+        assertFalse(unrecoverable.exists())
+        assertTrue(File(dir, "timers.json.corrupt-12345").exists())
+        assertTrue(corruptBak.exists())
+    }
 }

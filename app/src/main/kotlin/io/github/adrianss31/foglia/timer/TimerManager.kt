@@ -25,15 +25,23 @@ object TimerManager {
     private val _expiredEvents = MutableSharedFlow<ActiveTimer>(extraBufferCapacity = 8)
     val expiredEvents: SharedFlow<ActiveTimer> = _expiredEvents.asSharedFlow()
 
+    @Volatile
+    var lastInitResetDueToCorruption: Boolean = false
+        private set
+
     @Synchronized
     fun ensureInitialized(context: Context): List<ActiveTimer> {
         if (initialized) return emptyList()
         val appCtx = context.applicationContext
         repo = FogliaRepository(appCtx)
         val now = System.currentTimeMillis()
-        val (restored, expiredOffline) = reconcileTimersOnBoot(repo.loadTimersSync(), now)
+        val loadResult = repo.loadTimersWithStatusSync()
+        lastInitResetDueToCorruption = loadResult.resetDueToCorruption
+        val (restored, expiredOffline) = reconcileTimersOnBoot(loadResult.value, now)
         _timers.value = restored
-        repo.saveTimersSync(restored)
+        if (!loadResult.resetDueToCorruption) {
+            repo.saveTimersSync(restored)
+        }
         initialized = true
         if (expiredOffline.isNotEmpty()) {
             expiredOffline.forEach { t ->

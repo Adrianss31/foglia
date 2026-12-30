@@ -1,9 +1,13 @@
 package io.github.adrianss31.foglia.ui
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import java.io.IOException
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -67,6 +71,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.github.adrianss31.foglia.data.BackupImportMode
 import io.github.adrianss31.foglia.data.formatShoppingListText
@@ -103,6 +108,7 @@ fun FogliaApp(
     val frequentShoppingItems by viewModel.frequentShoppingItems.collectAsState()
     val cookStepMap by viewModel.cookStepMap.collectAsState()
     val ttsSpeechRate by viewModel.ttsSpeechRate.collectAsState()
+    val notifPermissionRequested by viewModel.notifPermissionRequested.collectAsState()
     val gridMode by viewModel.libraryGridMode.collectAsState()
     val sortOrder by viewModel.librarySortOrder.collectAsState()
     val repeatTimerAlert by viewModel.repeatExpiredTimerAlert.collectAsState()
@@ -169,9 +175,67 @@ fun FogliaApp(
         }
     }
 
+    var notifDeniedNoticeShown by rememberSaveable { mutableStateOf(false) }
+
+    fun openAppNotificationSettings(ctx: Context) {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+            }
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", ctx.packageName, null)
+            }
+        }
+        runCatching { ctx.startActivity(intent) }.onFailure {
+            val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", ctx.packageName, null)
+            }
+            runCatching { ctx.startActivity(fallback) }
+        }
+    }
+
+    fun showNotificationsDisabledHintOnce() {
+        if (notifDeniedNoticeShown) return
+        notifDeniedNoticeShown = true
+        viewModel.showSnackbar(
+            msg = "Notifiche disattivate: mancheranno avvisi timer e ricetta in corso",
+            actionLabel = "Impostazioni",
+            onAction = { openAppNotificationSettings(context) }
+        )
+    }
+
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { /* Timer runs either way; notification appears if granted */ }
+    ) { granted ->
+        if (!granted) {
+            showNotificationsDisabledHintOnce()
+        }
+    }
+
+    fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) return
+        val activity = context as? Activity
+        val shouldShowRationale = activity != null &&
+            ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.POST_NOTIFICATIONS)
+        if (!notifPermissionRequested || shouldShowRationale) {
+            viewModel.markNotifPermissionRequested()
+            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            showNotificationsDisabledHintOnce()
+        }
+    }
+
+    LaunchedEffect(currentScreen) {
+        if (currentScreen == AppScreen.COOK) {
+            requestNotificationPermissionIfNeeded()
+        }
+    }
 
     fun ensureNotificationPermissionAndStartTimer(
         seconds: Int,
@@ -180,15 +244,7 @@ fun FogliaApp(
         stepIndex: Int? = null,
         stepTimerIndex: Int? = null
     ) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
+        requestNotificationPermissionIfNeeded()
         viewModel.startTimer(seconds, label, recipeId, stepIndex, stepTimerIndex)
     }
 
