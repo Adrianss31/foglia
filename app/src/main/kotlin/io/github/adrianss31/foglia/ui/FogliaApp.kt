@@ -93,7 +93,8 @@ private sealed interface NoteTarget {
 @Composable
 fun FogliaApp(
     viewModel: FogliaViewModel,
-    isDark: Boolean
+    isDark: Boolean,
+    onEnterCookPictureInPicture: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val config = LocalConfiguration.current
@@ -109,6 +110,7 @@ fun FogliaApp(
     val cookStepMap by viewModel.cookStepMap.collectAsState()
     val ttsSpeechRate by viewModel.ttsSpeechRate.collectAsState()
     val notifPermissionRequested by viewModel.notifPermissionRequested.collectAsState()
+    val isInPictureInPicture by viewModel.isInPictureInPicture.collectAsState()
     val gridMode by viewModel.libraryGridMode.collectAsState()
     val sortOrder by viewModel.librarySortOrder.collectAsState()
     val repeatTimerAlert by viewModel.repeatExpiredTimerAlert.collectAsState()
@@ -694,6 +696,8 @@ fun FogliaApp(
                             checkedStepKeys = checkedStepMap[activeRecipe.id] ?: emptySet(),
                             ttsSpeechRate = ttsSpeechRate,
                             onChangeTtsSpeechRate = viewModel::setTtsSpeechRate,
+                            isInPictureInPicture = isInPictureInPicture,
+                            onEnterPictureInPicture = onEnterCookPictureInPicture,
                             timersFlow = viewModel.timers,
                             volumeStepEvents = viewModel.volumeStepEvents,
                             onStepChanged = { stepIdx ->

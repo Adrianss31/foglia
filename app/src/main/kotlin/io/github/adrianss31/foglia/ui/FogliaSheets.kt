@@ -1249,7 +1249,11 @@ fun AddToShoppingSheet(
     val (initialSelected, skipReasons) = remember(recipe.id, checkedIndices, existingShoppingItems) {
         computeAddToShoppingPreselection(recipe, checkedIndices, existingShoppingItems)
     }
-    var selected by remember(recipe.id, initialSelected) { mutableStateOf(initialSelected) }
+    var selectedList by rememberSaveable(recipe.id) { mutableStateOf(initialSelected.toList()) }
+    val selected = remember(selectedList) { selectedList.toSet() }
+    fun setSelected(next: Set<Int>) {
+        selectedList = next.toList()
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1280,11 +1284,13 @@ fun AddToShoppingSheet(
                 }
                 TextButton(
                     onClick = {
-                        selected = if (selected.size == recipe.ingredients.size) {
-                            emptySet()
-                        } else {
-                            recipe.ingredients.indices.toSet()
-                        }
+                        setSelected(
+                            if (selected.size == recipe.ingredients.size) {
+                                emptySet()
+                            } else {
+                                recipe.ingredients.indices.toSet()
+                            }
+                        )
                     }
                 ) {
                     Text(if (selected.size == recipe.ingredients.size) "Nessuno" else "Tutti")
@@ -1296,12 +1302,18 @@ fun AddToShoppingSheet(
             recipe.ingredients.forEachIndexed { idx, ing ->
                 val isSelected = idx in selected
                 val qty = formatIngredientQuantity(ing, factor)
+                val rowDescription = listOf(qty, ing.name).filter { it.isNotBlank() }.joinToString(" ")
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable {
-                            selected = if (isSelected) selected - idx else selected + idx
-                        }
+                        .toggleable(
+                            value = isSelected,
+                            role = Role.Checkbox,
+                            onValueChange = { checked ->
+                                setSelected(if (checked) selected + idx else selected - idx)
+                            }
+                        )
+                        .semantics { contentDescription = rowDescription }
                         .padding(vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {

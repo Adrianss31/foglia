@@ -50,6 +50,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.WbSunny
@@ -148,6 +149,8 @@ fun CookModeScreen(
     checkedStepKeys: Set<String> = emptySet(),
     ttsSpeechRate: Float = 1.0f,
     onChangeTtsSpeechRate: (Float) -> Unit = {},
+    isInPictureInPicture: Boolean = false,
+    onEnterPictureInPicture: (() -> Unit)? = null,
     timersFlow: StateFlow<List<ActiveTimer>>,
     volumeStepEvents: SharedFlow<Int>,
     onStepChanged: (Int) -> Unit = {},
@@ -279,8 +282,11 @@ fun CookModeScreen(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> {
-                    val isRotating = (context as? Activity)?.isChangingConfigurations == true
-                    if (!isRotating) {
+                    val activity = context as? Activity
+                    val isRotating = activity?.isChangingConfigurations == true
+                    val inPip = isInPictureInPicture ||
+                        (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N && activity?.isInPictureInPictureMode == true)
+                    if (!isRotating && !inPip) {
                         val idx = pagerState.currentPage.coerceIn(0, (recipe.steps.size - 1).coerceAtLeast(0))
                         val st = recipe.steps.getOrNull(idx)
                         if (st != null) {
@@ -321,6 +327,58 @@ fun CookModeScreen(
 
     val factor = currentServings.toDouble() / recipe.baseServings.coerceAtLeast(1)
     val timers by timersFlow.collectAsState()
+
+    // Dedicated minimal Picture-in-Picture layout (current step + most urgent timer)
+    if (isInPictureInPicture) {
+        val currentIdx = pagerState.currentPage.coerceIn(0, (recipe.steps.size - 1).coerceAtLeast(0))
+        val currentStep = recipe.steps.getOrNull(currentIdx)
+        val urgentTimer = remember(timers) { sortTimersByUrgency(timers).firstOrNull() }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Passo ${currentIdx + 1}/${recipe.steps.size}",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.tertiary,
+                    maxLines = 1
+                )
+                if (urgentTimer != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        shape = CircleShape
+                    ) {
+                        Text(
+                            text = if (urgentTimer.finished) "Scaduto!" else formatClock(urgentTimer.remainingSec),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+            if (currentStep != null) {
+                Text(
+                    text = scaleStepText(currentStep.text, factor, recipe.ingredients),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 5,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        return
+    }
 
     fun speakCurrentStep(rate: Float) {
         val engine = ttsEngine ?: return
@@ -390,6 +448,18 @@ fun CookModeScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                if (onEnterPictureInPicture != null) {
+                    IconButton(
+                        onClick = onEnterPictureInPicture,
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.PictureInPictureAlt,
+                            contentDescription = "Finestra Picture-in-Picture",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
                 if (recipe.note.isNotBlank()) {
                     Surface(
                         onClick = { showRecipeNote = !showRecipeNote },

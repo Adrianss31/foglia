@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,6 +42,7 @@ import io.github.adrianss31.foglia.data.ActiveTimer
 import io.github.adrianss31.foglia.data.FogliaRepository
 import io.github.adrianss31.foglia.data.ShoppingItem
 import io.github.adrianss31.foglia.data.formatClock
+import io.github.adrianss31.foglia.data.sortTimersByUrgency
 import kotlinx.coroutines.flow.StateFlow
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -89,8 +91,10 @@ fun ActiveTimerMiniBanner(
     onOpenTimers: () -> Unit
 ) {
     val timers by timersFlow.collectAsState()
-    AnimatedVisibility(visible = timers.isNotEmpty()) {
-        val top = timers.firstOrNull() ?: return@AnimatedVisibility
+    val sorted = remember(timers) { sortTimersByUrgency(timers) }
+    AnimatedVisibility(visible = sorted.isNotEmpty()) {
+        val top = sorted.firstOrNull() ?: return@AnimatedVisibility
+        val extraCount = sorted.size - 1
         Surface(
             onClick = onOpenTimers,
             color = MaterialTheme.colorScheme.tertiaryContainer,
@@ -123,7 +127,26 @@ fun ActiveTimerMiniBanner(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (extraCount > 0) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.tertiary,
+                            contentColor = MaterialTheme.colorScheme.onTertiary,
+                            shape = CircleShape
+                        ) {
+                            Text(
+                                text = "+$extraCount",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null)
+                }
             }
         }
     }

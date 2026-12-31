@@ -603,11 +603,28 @@ private val INGREDIENT_STOPWORDS = setOf(
     "tritato", "grattugiato", "intero", "intera", "fine", "grosso", "qb"
 )
 
+private val ITALIAN_STEM_DISAMBIGUATION = mapOf(
+    "pesce" to "pesc#m",
+    "pesci" to "pesc#m",
+    "pesca" to "pesc#f",
+    "pesche" to "pesc#f",
+    "grano" to "gran#m",
+    "grani" to "gran#m",
+    "grana" to "gran#f"
+)
+
 internal fun italianWordStem(normalizedToken: String): String {
-    return if (normalizedToken.length >= 4 && normalizedToken.last() in charArrayOf('a', 'e', 'i', 'o')) {
-        normalizedToken.dropLast(1)
-    } else {
-        normalizedToken
+    ITALIAN_STEM_DISAMBIGUATION[normalizedToken]?.let { return it }
+    return when {
+        normalizedToken.length >= 6 && (normalizedToken.endsWith("cia") || normalizedToken.endsWith("gia") || normalizedToken.endsWith("gie")) ->
+            normalizedToken.dropLast(2)
+        normalizedToken.length >= 5 && (normalizedToken.endsWith("ghi") || normalizedToken.endsWith("ghe") || normalizedToken.endsWith("chi") || normalizedToken.endsWith("che")) ->
+            normalizedToken.dropLast(2)
+        normalizedToken.length >= 5 && normalizedToken.endsWith("io") ->
+            normalizedToken.dropLast(2)
+        normalizedToken.length >= 4 && normalizedToken.last() in charArrayOf('a', 'e', 'i', 'o') ->
+            normalizedToken.dropLast(1)
+        else -> normalizedToken
     }
 }
 
@@ -1580,25 +1597,28 @@ private fun parseTimeFromText(text: String): Int? {
 }
 
 private fun parseHeaderTotalTimeMin(headerBlock: String, headerLines: List<String>): Int {
-    // Priority 1: explicit "Tempo totale: X" (never double-sum parenthetical breakdown)
-    val explicitTotal = Regex("""tempo\s+totale\s*:\s*([^|\n(]+)""", RegexOption.IGNORE_CASE)
+    // Priority 1: explicit "Tempo totale: X" or "Totale: X" (never double-sum parenthetical breakdown or partial times)
+    val explicitTotal = Regex("""(?:tempo\s+totale|totale)\s*:?\s*([^|\n(]+)""", RegexOption.IGNORE_CASE)
         .find(headerBlock)?.groupValues?.get(1)
     if (explicitTotal != null) {
         parseTimeFromText(explicitTotal)?.let { return it }
     }
 
-    // Priority 2: sum all distinct durations across header lines (e.g. "Preparazione: 15 min | Cottura: 30 min")
-    val headerDurations = headerLines.flatMap { parseAllTimesInText(it) }
-    if (headerDurations.isNotEmpty()) {
-        return headerDurations.sum().coerceIn(1, 480)
-    }
-
-    // Priority 3: explicit "Tempo: ..." anywhere in headerBlock
-    val explicitTempo = Regex("""tempo\s*:\s*([^|\n]+)""", RegexOption.IGNORE_CASE)
+    // Priority 2: explicit "Tempo: X (...)" — take X before any parenthetical breakdown
+    val explicitTempo = Regex("""\btempo\s*:\s*([^|\n(]+)""", RegexOption.IGNORE_CASE)
         .find(headerBlock)?.groupValues?.get(1)
     if (explicitTempo != null) {
         val times = parseAllTimesInText(explicitTempo)
         if (times.isNotEmpty()) return times.sum().coerceIn(1, 480)
+    }
+
+    // Priority 3: sum partial durations across header lines (e.g. "Preparazione: 15 min | Cottura: 30 min")
+    val headerDurations = headerLines.flatMap { line ->
+        val withoutParens = line.replace(Regex("""\([^)]*\)"""), "")
+        parseAllTimesInText(withoutParens)
+    }
+    if (headerDurations.isNotEmpty()) {
+        return headerDurations.sum().coerceIn(1, 480)
     }
     return 20
 }
@@ -1744,8 +1764,8 @@ fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
         val line = lines[i]
         val low = line.lowercase()
         val isHeaderTimeLine = low.startsWith("porzioni:") || low.startsWith("tempo:") ||
-            low.startsWith("tempo ") || low.startsWith("cottura:") || low.startsWith("categoria:") ||
-            low.startsWith("tag:") || low.startsWith("tags:") ||
+            low.startsWith("tempo ") || low.startsWith("totale:") || low.startsWith("cottura:") ||
+            low.startsWith("categoria:") || low.startsWith("tag:") || low.startsWith("tags:") ||
             (low.startsWith("per ") && low.contains("min")) ||
             (low.startsWith("preparazione:") && parseTimeFromText(line) != null)
         if (isHeaderTimeLine) {
@@ -2101,18 +2121,11 @@ private fun formatMergedUnitAndAmounts(
 
 private val SHOPPING_TOKEN_REGEX = Regex("""[\p{L}\d]+""")
 
-private fun shoppingTokenStem(token: String): String = when {
-    token.length >= 5 && (token.endsWith("ghi") || token.endsWith("ghe")) -> token.dropLast(2)
-    token.length >= 5 && (token.endsWith("chi") || token.endsWith("che")) -> token.dropLast(2)
-    token.length >= 5 && token.endsWith("io") -> token.dropLast(2)
-    else -> italianWordStem(token)
-}
-
 fun normalizeShoppingNameKey(name: String): String {
     val norm = normalizeForSearch(name)
     if (norm.isEmpty()) return ""
     return SHOPPING_TOKEN_REGEX.findAll(norm)
-        .map { shoppingTokenStem(it.value) }
+        .map { italianWordStem(it.value) }
         .joinToString(" ")
 }
 

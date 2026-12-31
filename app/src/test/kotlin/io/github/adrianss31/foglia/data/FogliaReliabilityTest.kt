@@ -699,13 +699,14 @@ class FogliaReliabilityTest {
 
         // 2) Truncated ZIP must fail and leave originals untouched
         val validRecipesJson = """[{"id":"restored","title":"Ricetta Ripristinata"}]"""
+        val validPrefsJson = """{"libraryGridMode":true}"""
         val validZip = File(tempFolder.root, "valid.zip")
         ZipOutputStream(FileOutputStream(validZip)).use { zos ->
             zos.putNextEntry(ZipEntry("files/foglia_recipes.json"))
             zos.write(validRecipesJson.toByteArray())
             zos.closeEntry()
             zos.putNextEntry(ZipEntry("files/foglia_prefs.json"))
-            zos.write("RESTORED_PREFS".toByteArray())
+            zos.write(validPrefsJson.toByteArray())
             zos.closeEntry()
         }
         val truncatedZip = File(tempFolder.root, "truncated.zip")
@@ -720,7 +721,7 @@ class FogliaReliabilityTest {
         val restoredCount = AppHubBackupProvider.restoreZipAtomically(validZip, dataRoot, allowed)
         assertEquals(2, restoredCount)
         assertEquals(validRecipesJson, origRecipes.readText())
-        assertEquals("RESTORED_PREFS", origPrefs.readText())
+        assertEquals(validPrefsJson, origPrefs.readText())
         val leftover = dataRoot.listFiles()?.filter { it.name.startsWith(".apphub_restore_") }.orEmpty()
         assertTrue(leftover.isEmpty())
     }
@@ -2680,5 +2681,142 @@ class FogliaReliabilityTest {
         assertFalse(unrecoverable.exists())
         assertTrue(File(dir, "timers.json.corrupt-12345").exists())
         assertTrue(corruptBak.exists())
+    }
+
+    // --- Issue #159: Morphological stemming disambiguates pesce/pesca & grano/grana and merges -cia/-ce ---
+
+    @Test
+    fun stemming_separatesPescePescaAndGranoGranaWhileMergingCiaCePlurals() {
+        // Pesce vs Pesche must stay separate in shopping list
+        val pesceVsPesche = mergeShoppingItems(
+            listOf(ShoppingItem(id = "1", name = "Pesce", amount = 500.0, unit = "g")),
+            listOf(ShoppingItem(id = "2", name = "Pesche", amount = 500.0, unit = "g"))
+        )
+        assertEquals(2, pesceVsPesche.size)
+
+        // Grano vs Grana must stay separate
+        val granoVsGrana = mergeShoppingItems(
+            listOf(ShoppingItem(id = "1", name = "Grano", amount = 500.0, unit = "g")),
+            listOf(ShoppingItem(id = "2", name = "Grana", amount = 100.0, unit = "g"))
+        )
+        assertEquals(2, granoVsGrana.size)
+
+        // Arancia/Arance, Focaccia/Focacce, Salsiccia/Salsicce merge cleanly
+        val arance = mergeShoppingItems(
+            listOf(ShoppingItem(id = "1", name = "Arancia", amount = 1.0, unit = "")),
+            listOf(ShoppingItem(id = "2", name = "Arance", amount = 2.0, unit = ""))
+        )
+        assertEquals(1, arance.size)
+        assertEquals(3.0, arance[0].amount!!, 0.01)
+
+        val focacce = mergeShoppingItems(
+            listOf(ShoppingItem(id = "1", name = "Focaccia", amount = 1.0, unit = "")),
+            listOf(ShoppingItem(id = "2", name = "Focacce", amount = 2.0, unit = ""))
+        )
+        assertEquals(1, focacce.size)
+        assertEquals(3.0, focacce[0].amount!!, 0.01)
+
+        val salsicce = mergeShoppingItems(
+            listOf(ShoppingItem(id = "1", name = "Salsiccia", amount = 200.0, unit = "g")),
+            listOf(ShoppingItem(id = "2", name = "Salsicce", amount = 300.0, unit = "g"))
+        )
+        assertEquals(1, salsicce.size)
+        assertEquals(500.0, salsicce[0].amount!!, 0.01)
+
+        // Tonight pantry query "pesca" must NOT match a "Pesce" recipe
+        val fishRecipe = Recipe(id = "fish", title = "Filetto", ingredients = listOf(Ingredient(300.0, "g", "Pesce bianco")))
+        assertTrue(suggestRecipesForTonight(listOf(fishRecipe), pantryQuery = "pesca").isEmpty())
+    }
+
+    // --- Issue #161: Header total time never double-counts parenthetical breakdown or Totale: ---
+
+    @Test
+    fun parseLLMRecipe_doesNotDoubleCountHeaderTimeWithParenthesesOrTotaleLabel() {
+        val withParens = """
+            # Torta di Mele
+            Porzioni: 6 | Tempo: 45 min (15 min preparazione + 30 min cottura)
+            ## Ingredienti
+            - 300 g Mele
+            ## Preparazione
+            1. Mescola e inforna.
+        """.trimIndent()
+        assertEquals(45, parseLLMRecipe(withParens)!!.timeMin)
+
+        val withTotaleInline = """
+            # Risotto
+            Totale: 45 min | Preparazione: 15 min | Cottura: 30 min
+            ## Ingredienti
+            - 300 g Riso
+            ## Preparazione
+            1. Cuoci il riso.
+        """.trimIndent()
+        assertEquals(45, parseLLMRecipe(withTotaleInline)!!.timeMin)
+
+        val withTotaleSeparateLine = """
+            # Brasato
+            Preparazione: 15 min
+            Cottura: 30 min
+            Totale: 45 min
+            ## Ingredienti
+            - 500 g Manzo
+            ## Preparazione
+            1. Cuoci a fuoco lento.
+        """.trimIndent()
+        assertEquals(45, parseLLMRecipe(withTotaleSeparateLine)!!.timeMin)
+
+        // Partial durations without total still sum correctly (15 + 30 = 45)
+        val partialOnly = """
+            # Pasta
+            Preparazione: 15 min | Cottura: 30 min
+            ## Ingredienti
+            - 200 g Pasta
+            ## Preparazione
+            1. Cuoci.
+        """.trimIndent()
+        assertEquals(45, parseLLMRecipe(partialOnly)!!.timeMin)
+    }
+
+    // --- Issue #162: AppHub restore validates prefs/shopping/timers JSON before swap ---
+
+    @Test
+    fun restoreZipAtomically_validatesPrefsShoppingTimersAndHealsFromValidBak() {
+        val dataRoot = tempFolder.newFolder("apphub_managed_json_test")
+        val filesDir = File(dataRoot, "files").apply { mkdirs() }
+        val liveRecipes = File(filesDir, "foglia_recipes.json").apply { writeText("""[{"id":"keep","title":"Intatta"}]""") }
+        val livePrefs = File(filesDir, "foglia_prefs.json").apply { writeText("""{"libraryGridMode":true}""") }
+        val allowed = setOf("files", "databases", "shared_prefs")
+
+        // 1) Valid recipes + corrupt prefs (no .bak) -> rejected, live files untouched
+        val corruptPrefsZip = File(tempFolder.root, "corrupt_prefs.zip")
+        ZipOutputStream(FileOutputStream(corruptPrefsZip)).use { zos ->
+            zos.putNextEntry(ZipEntry("files/foglia_recipes.json"))
+            zos.write("""[{"id":"r1","title":"OK"}]""".toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("files/foglia_prefs.json"))
+            zos.write("""{"libraryGridMode": BROKEN""".toByteArray())
+            zos.closeEntry()
+        }
+        val err = runCatching { AppHubBackupProvider.restoreZipAtomically(corruptPrefsZip, dataRoot, allowed) }.exceptionOrNull()
+        assertNotNull(err)
+        assertTrue(err!!.message!!.contains("foglia_prefs.json"))
+        assertEquals("""[{"id":"keep","title":"Intatta"}]""", liveRecipes.readText())
+        assertEquals("""{"libraryGridMode":true}""", livePrefs.readText())
+
+        // 2) Corrupt prefs primary + valid prefs .bak in archive -> heals staged primary and succeeds
+        val healFromBakZip = File(tempFolder.root, "heal_prefs.zip")
+        ZipOutputStream(FileOutputStream(healFromBakZip)).use { zos ->
+            zos.putNextEntry(ZipEntry("files/foglia_recipes.json"))
+            zos.write("""[{"id":"r2","title":"Ripristinata"}]""".toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("files/foglia_prefs.json"))
+            zos.write("""{BROKEN""".toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("files/foglia_prefs.json.bak"))
+            zos.write("""{"libraryGridMode":false}""".toByteArray())
+            zos.closeEntry()
+        }
+        val restored = AppHubBackupProvider.restoreZipAtomically(healFromBakZip, dataRoot, allowed)
+        assertEquals(3, restored)
+        assertEquals("""{"libraryGridMode":false}""", livePrefs.readText())
     }
 }

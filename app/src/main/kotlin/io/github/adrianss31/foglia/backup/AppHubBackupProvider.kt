@@ -15,8 +15,11 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import io.github.adrianss31.foglia.data.ActiveTimer
 import io.github.adrianss31.foglia.data.AtomicJsonStorage
+import io.github.adrianss31.foglia.data.FogliaUserPrefs
 import io.github.adrianss31.foglia.data.Recipe
+import io.github.adrianss31.foglia.data.ShoppingItem
 import kotlinx.serialization.json.Json
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -461,10 +464,23 @@ class AppHubBackupProvider : ContentProvider() {
                 if (stagedEntries.isEmpty()) {
                     throw IOException("Archivio di ripristino vuoto o non valido")
                 }
-                val stagedRecipesFile = stagedEntries.firstOrNull { it.first == "files/foglia_recipes.json" }?.second
+                val stagedByRelPath = stagedEntries.toMap()
+                val stagedRecipesFile = stagedByRelPath["files/foglia_recipes.json"]
                     ?: throw IOException("Archivio di ripristino privo del file principale (files/foglia_recipes.json)")
 
                 validateStagedRecipesJson(stagedRecipesFile)
+                validateStagedManagedJson(
+                    relPath = "files/foglia_prefs.json",
+                    stagedByRelPath = stagedByRelPath
+                ) { raw -> restoreValidationJson.decodeFromString<FogliaUserPrefs>(raw) }
+                validateStagedManagedJson(
+                    relPath = "files/foglia_shopping.json",
+                    stagedByRelPath = stagedByRelPath
+                ) { raw -> restoreValidationJson.decodeFromString<List<ShoppingItem>>(raw) }
+                validateStagedManagedJson(
+                    relPath = "files/foglia_timers.json",
+                    stagedByRelPath = stagedByRelPath
+                ) { raw -> restoreValidationJson.decodeFromString<List<ActiveTimer>>(raw) }
 
                 val backedUpOriginals = mutableListOf<Pair<File, File>>()
                 val createdLiveFiles = mutableListOf<File>()
@@ -545,6 +561,33 @@ class AppHubBackupProvider : ContentProvider() {
                     throw IOException("File ricette non valido nell'archivio: ${reason ?: "ricetta #${idx + 1}"}")
                 }
             }
+        }
+
+        @Throws(IOException::class)
+        private fun <T> validateStagedManagedJson(
+            relPath: String,
+            stagedByRelPath: Map<String, File>,
+            decode: (String) -> T
+        ) {
+            val primaryFile = stagedByRelPath[relPath] ?: return
+            val primaryValid = runCatching {
+                val raw = FileInputStream(primaryFile).use { AtomicJsonStorage.readStreamWithSizeLimit(it) }
+                decode(raw)
+            }.isSuccess
+            if (primaryValid) return
+
+            // If primary is corrupt but a valid .bak exists in the archive, heal staged primary from .bak
+            val bakFile = stagedByRelPath["$relPath.bak"]
+            if (bakFile != null) {
+                val bakRaw = runCatching {
+                    FileInputStream(bakFile).use { AtomicJsonStorage.readStreamWithSizeLimit(it) }
+                }.getOrNull()
+                if (bakRaw != null && runCatching { decode(bakRaw) }.isSuccess) {
+                    bakFile.copyTo(primaryFile, overwrite = true)
+                    return
+                }
+            }
+            throw IOException("File non valido o corrotto nell'archivio di ripristino: $relPath")
         }
 
         private val restoreValidationJson = Json {

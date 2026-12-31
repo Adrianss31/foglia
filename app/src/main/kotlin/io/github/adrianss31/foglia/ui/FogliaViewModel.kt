@@ -182,6 +182,13 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
     private val _volumeStepEvents = MutableSharedFlow<Int>(extraBufferCapacity = 8)
     val volumeStepEvents: SharedFlow<Int> = _volumeStepEvents.asSharedFlow()
 
+    private val _isInPictureInPicture = MutableStateFlow(false)
+    val isInPictureInPicture: StateFlow<Boolean> = _isInPictureInPicture.asStateFlow()
+
+    fun setInPictureInPicture(inPip: Boolean) {
+        _isInPictureInPicture.value = inPip
+    }
+
     private val recipesSaveMutex = Mutex()
     private val shoppingSaveMutex = Mutex()
     private val prefsSaveMutex = Mutex()
