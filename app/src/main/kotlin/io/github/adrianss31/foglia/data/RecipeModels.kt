@@ -913,7 +913,15 @@ fun matchesRecipeSearch(recipe: Recipe, query: String): Boolean {
             if (st.note.isNotBlank()) add(normalizeForSearch(st.note))
         }
     }
-    return terms.all { term -> searchableFields.any { it.contains(term) } }
+    val searchableStems = lazy {
+        searchableFields.flatMapTo(HashSet()) { field ->
+            WORD_TOKEN_REGEX.findAll(field).map { italianWordStem(it.value) }
+        }
+    }
+    return terms.all { term ->
+        searchableFields.any { it.contains(term) } ||
+            (term.length >= 4 && italianWordStem(term) in searchableStems.value)
+    }
 }
 
 fun updatedServingsAfterRecipeEdit(
@@ -1108,22 +1116,57 @@ private val BRACKET_TIMER_REGEX = Regex(
 )
 
 private val NATURAL_RANGE_TIMER_REGEX = Regex(
-    """(?:tra\s+)?(\d+)\s*(?:[-–—]|e)\s*(\d+)\s*(ore|ora|h\b|minuti|minuto|min\b|secondi|secondo|sec\b)""",
+    """(?:tra\s+)?(\d+)\s*(?:[-–—]|e)\s*(\d+)\s*(giorni|giorno|ore|ora|h\b|minuti|minuto|min\b|secondi|secondo|sec\b)""",
     RegexOption.IGNORE_CASE
 )
 
 private val NATURAL_TIMER_REGEX = Regex(
-    """(?:(\d+)\s*(?:ore|ora|h\b)(?:\s*(?:e\s*)?(\d+)\s*(?:minuti|minuto|min|m\b))?(?:\s*(?:e\s*)?(\d+)\s*(?:secondi|secondo|sec\b))?|(\d+)\s*(?:minuti|minuto|min\b)(?:\s*(?:e\s*)?(\d+)\s*(?:secondi|secondo|sec\b))?|(\d+)\s*(?:secondi|secondo|sec\b))""",
+    """(?:(\d+)\s*(?:giorni|giorno)\b|(\d+)\s*(?:ore|ora|h\b)(?:\s*(?:e\s*)?(\d+)\s*(?:minuti|minuto|min|m\b))?(?:\s*(?:e\s*)?(\d+)\s*(?:secondi|secondo|sec\b))?|(\d+)\s*(?:minuti|minuto|min\b)(?:\s*(?:e\s*)?(\d+)\s*(?:secondi|secondo|sec\b))?|(\d+)\s*(?:secondi|secondo|sec\b))""",
     RegexOption.IGNORE_CASE
 )
+
+private val NATURAL_WORD_HALF_HOUR_REGEX = Regex(
+    """\b(?:mezz['’]?\s*ora|mezza\s+ora)\b""",
+    RegexOption.IGNORE_CASE
+)
+
+private val NATURAL_HOUR_AND_HALF_REGEX = Regex(
+    """\b(un['’]?\s*ora|(?:uno|una|due|tre|quattro|cinque|sei|sette|otto|nove|dieci|\d+)\s*(?:ore|ora|h))\s+e\s+mezz[ao]\b""",
+    RegexOption.IGNORE_CASE
+)
+
+private val NATURAL_WORD_UNIT_TIMER_REGEX = Regex(
+    """\b(un['’]|una|uno|un|due|tre|quattro|cinque|sei|sette|otto|nove|dieci|mezzo|mezza)\s*(giorni|giorno|ore|ora|minuti|minuto|secondi|secondo)\b""",
+    RegexOption.IGNORE_CASE
+)
+
+private val NATURAL_OVERNIGHT_REGEX = Regex(
+    """\b(?:tutta\s+la\s+notte|overnight)\b""",
+    RegexOption.IGNORE_CASE
+)
+
+private const val OVERNIGHT_DURATION_SEC = 8 * 3600 // Documented default: 8 hours for "tutta la notte" / "overnight"
 
 private fun durationToSeconds(value: Int, unit: String): Int {
     val low = unit.lowercase()
     val rawSec = when {
+        low.startsWith("giorn") -> value.toLong() * 86_400L
         low.startsWith("or") || low == "h" -> value.toLong() * 3600L
         low.startsWith("sec") -> value.toLong()
         else -> value.toLong() * 60L
     }
+    return rawSec.coerceIn(1L, MAX_TIMER_DURATION_SEC.toLong()).toInt()
+}
+
+private fun durationDoubleToSeconds(value: Double, unit: String): Int {
+    val low = unit.lowercase()
+    val mult = when {
+        low.startsWith("giorn") -> 86_400.0
+        low.startsWith("or") || low == "h" -> 3600.0
+        low.startsWith("sec") -> 1.0
+        else -> 60.0
+    }
+    val rawSec = (value * mult).roundToInt().toLong()
     return rawSec.coerceIn(1L, MAX_TIMER_DURATION_SEC.toLong()).toInt()
 }
 
@@ -1492,39 +1535,83 @@ fun parseStepLine(rawLine: String, ingredients: List<Ingredient>, existingNote: 
         }
         cleanStep = cleanStep.replace(Regex("""\s{2,}"""), " ").trim()
     } else {
-        // Recognize natural duration ranges first (use lower bound so user checks early in the kitchen)
-        val rangeMatches = NATURAL_RANGE_TIMER_REGEX.findAll(cleanStep).toList()
-        val coveredRanges = rangeMatches.map { it.range }
+        // Recognize natural duration ranges & compound word durations first
+        val coveredRanges = mutableListOf<IntRange>()
         val naturalItems = mutableListOf<Pair<Int, Int>>() // (startPos, durationSec)
-        for (rm in rangeMatches) {
+
+        fun isCovered(range: IntRange): Boolean =
+            coveredRanges.any { r -> range.first <= r.last && range.last >= r.first }
+
+        for (hm in NATURAL_HOUR_AND_HALF_REGEX.findAll(cleanStep)) {
+            if (isCovered(hm.range)) continue
+            val prefix = hm.groupValues[1].lowercase().trim()
+            val numStr = Regex("""\d+""").find(prefix)?.value
+            val hours = numStr?.toIntOrNull()?.toDouble()
+                ?: ITALIAN_WORD_NUMBERS.entries.firstOrNull { (k, _) -> prefix.startsWith(k) }?.value
+                ?: 1.0
+            val sec = ((hours * 3600.0) + 1800.0).roundToInt().toLong()
+                .coerceIn(1L, MAX_TIMER_DURATION_SEC.toLong()).toInt()
+            naturalItems += hm.range.first to sec
+            coveredRanges += hm.range
+        }
+
+        for (hh in NATURAL_WORD_HALF_HOUR_REGEX.findAll(cleanStep)) {
+            if (isCovered(hh.range)) continue
+            naturalItems += hh.range.first to 1800
+            coveredRanges += hh.range
+        }
+
+        for (rm in NATURAL_RANGE_TIMER_REGEX.findAll(cleanStep)) {
+            if (isCovered(rm.range)) continue
             val minVal = rm.groupValues[1].toIntOrNull()
             val unit = rm.groupValues[3]
             if (minVal != null && minVal > 0) {
                 naturalItems += rm.range.first to durationToSeconds(minVal, unit)
+                coveredRanges += rm.range
             }
         }
+
         for (natMatch in NATURAL_TIMER_REGEX.findAll(cleanStep)) {
-            if (coveredRanges.any { r -> natMatch.range.first >= r.first && natMatch.range.last <= r.last }) {
-                continue
-            }
-            val hours = natMatch.groupValues[1].toIntOrNull()
-            val minsOnly = natMatch.groupValues[4].toIntOrNull()
-            val secsOnly = natMatch.groupValues[6].toIntOrNull()
-            val totalSec = when {
+            if (isCovered(natMatch.range)) continue
+            val days = natMatch.groupValues[1].toIntOrNull()
+            val hours = natMatch.groupValues[2].toIntOrNull()
+            val minsOnly = natMatch.groupValues[5].toIntOrNull()
+            val secsOnly = natMatch.groupValues[7].toIntOrNull()
+            val totalSecLong = when {
+                days != null -> days.toLong() * 86_400L
                 hours != null -> {
-                    val mins = natMatch.groupValues[2].toIntOrNull() ?: 0
-                    val secs = natMatch.groupValues[3].toIntOrNull() ?: 0
-                    hours * 3600 + mins * 60 + secs
+                    val mins = natMatch.groupValues[3].toIntOrNull() ?: 0
+                    val secs = natMatch.groupValues[4].toIntOrNull() ?: 0
+                    hours.toLong() * 3600L + mins.toLong() * 60L + secs.toLong()
                 }
                 minsOnly != null -> {
-                    val secs = natMatch.groupValues[5].toIntOrNull() ?: 0
-                    minsOnly * 60 + secs
+                    val secs = natMatch.groupValues[6].toIntOrNull() ?: 0
+                    minsOnly.toLong() * 60L + secs.toLong()
                 }
-                secsOnly != null -> secsOnly
-                else -> 0
+                secsOnly != null -> secsOnly.toLong()
+                else -> 0L
             }
-            if (totalSec > 0) naturalItems += natMatch.range.first to totalSec
+            if (totalSecLong > 0L) {
+                naturalItems += natMatch.range.first to totalSecLong.coerceIn(1L, MAX_TIMER_DURATION_SEC.toLong()).toInt()
+                coveredRanges += natMatch.range
+            }
         }
+
+        for (wm in NATURAL_WORD_UNIT_TIMER_REGEX.findAll(cleanStep)) {
+            if (isCovered(wm.range)) continue
+            val word = wm.groupValues[1].lowercase()
+            val unit = wm.groupValues[2]
+            val qty = ITALIAN_WORD_NUMBERS[word] ?: continue
+            naturalItems += wm.range.first to durationDoubleToSeconds(qty, unit)
+            coveredRanges += wm.range
+        }
+
+        for (ov in NATURAL_OVERNIGHT_REGEX.findAll(cleanStep)) {
+            if (isCovered(ov.range)) continue
+            naturalItems += ov.range.first to OVERNIGHT_DURATION_SEC
+            coveredRanges += ov.range
+        }
+
         naturalItems.sortedBy { it.first }.forEach { durations += it.second }
     }
 

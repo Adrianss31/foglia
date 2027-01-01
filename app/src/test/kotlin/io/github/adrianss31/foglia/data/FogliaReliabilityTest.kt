@@ -2680,7 +2680,18 @@ class FogliaReliabilityTest {
         assertTrue(corruptRes.resetDueToCorruption)
         assertFalse(unrecoverable.exists())
         assertTrue(File(dir, "timers.json.corrupt-12345").exists())
-        assertTrue(corruptBak.exists())
+        assertFalse(corruptBak.exists())
+        assertTrue(File(dir, "timers.json.bak.corrupt-12345").exists())
+
+        // Subsequent launch sees no corrupt primary/.bak -> no repeated reset warning (#165)
+        val secondLaunch = AtomicJsonStorage.readWithQuarantineFallback(
+            target = unrecoverable,
+            defaultValue = emptyList<String>(),
+            decode = { json.decodeFromString<List<String>>(it) },
+            nowMs = 12346L
+        )
+        assertFalse(secondLaunch.resetDueToCorruption)
+        assertFalse(secondLaunch.recoveredFromBackup)
     }
 
     // --- Issue #159: Morphological stemming disambiguates pesce/pesca & grano/grana and merges -cia/-ce ---
@@ -2818,5 +2829,70 @@ class FogliaReliabilityTest {
         val restored = AppHubBackupProvider.restoreZipAtomically(healFromBakZip, dataRoot, allowed)
         assertEquals(3, restored)
         assertEquals("""{"libraryGridMode":false}""", livePrefs.readText())
+    }
+
+    // --- Issue #165: Quarantine pruning & AppHub exclusion of .corrupt-*/.tmp files ---
+
+    @Test
+    fun quarantinePruning_andAppHubExcludeFilter_handleCorruptAndTempFilesCleanly() {
+        val dir = tempFolder.newFolder("prune_test")
+        val target = File(dir, "foglia_prefs.json")
+        (1..5).forEach { i ->
+            File(dir, "foglia_prefs.json.corrupt-1000$i").writeText("bad")
+        }
+        val orphanTmp = File(dir, "foglia_prefs.json.abc.tmp").apply { writeText("tmp") }
+
+        AtomicJsonStorage.pruneQuarantineAndOrphanTmp(target, maxQuarantineFiles = 3)
+        val remaining = dir.listFiles()?.filter { it.name.startsWith("foglia_prefs.json.corrupt-") }.orEmpty()
+        assertEquals(3, remaining.size)
+        assertFalse(orphanTmp.exists())
+
+        // AppHub export filter excludes .corrupt-* and *.tmp while keeping valid .bak
+        assertTrue(AppHubBackupProvider.isExcludedBackupEntry("files/foglia_prefs.json.corrupt-123", "foglia_prefs.json.corrupt-123"))
+        assertTrue(AppHubBackupProvider.isExcludedBackupEntry("files/foglia_prefs.json.abc.tmp", "foglia_prefs.json.abc.tmp"))
+        assertFalse(AppHubBackupProvider.isExcludedBackupEntry("files/foglia_prefs.json.bak", "foglia_prefs.json.bak"))
+    }
+
+    // --- Issue #166: Library search matches Italian singular/plural while respecting #159 disambiguation ---
+
+    @Test
+    fun matchesRecipeSearch_matchesItalianSingularPluralAndRespectsDisambiguation() {
+        val frittata = Recipe(
+            id = "r1",
+            title = "Frittata con Patata",
+            tags = listOf("cipolla"),
+            ingredients = listOf(Ingredient(1.0, "", "Uovo")),
+            steps = listOf(RecipeStep("Taglia la zucchina a rondelle."))
+        )
+        assertTrue(matchesRecipeSearch(frittata, "uova"))
+        assertTrue(matchesRecipeSearch(frittata, "patate"))
+        assertTrue(matchesRecipeSearch(frittata, "cipolle"))
+        assertTrue(matchesRecipeSearch(frittata, "zucchine"))
+        // Partial prefix search continues to work
+        assertTrue(matchesRecipeSearch(frittata, "fritt"))
+
+        // #159 disambiguation respected in library search
+        val fish = Recipe(id = "r2", title = "Filetto di Pesce", ingredients = listOf(Ingredient(200.0, "g", "Grano saraceno")))
+        assertFalse(matchesRecipeSearch(fish, "pesca"))
+        assertFalse(matchesRecipeSearch(fish, "grana"))
+    }
+
+    // --- Issue #168: Step timers recognize Italian word durations, days, overnight, and clamp natural timers ---
+
+    @Test
+    fun parseStepLine_recognizesWordDurationsDaysOvernightAndClampsNaturalTimer() {
+        assertEquals(listOf(3600), parseStepLine("Lascia lievitare un'ora al caldo.", emptyList()).allDurationsSec)
+        assertEquals(listOf(1800), parseStepLine("Fai riposare mezz'ora in frigo.", emptyList()).allDurationsSec)
+        assertEquals(listOf(5400), parseStepLine("Lascia lievitare un'ora e mezza.", emptyList()).allDurationsSec)
+        assertEquals(listOf(7200), parseStepLine("Cuoci per due ore a fuoco dolce.", emptyList()).allDurationsSec)
+        assertEquals(listOf(86400), parseStepLine("Lascia maturare 1 giorno in frigo.", emptyList()).allDurationsSec)
+        assertEquals(listOf(172800), parseStepLine("Riposo di 2 giorni in frigorifero.", emptyList()).allDurationsSec)
+        assertEquals(listOf(8 * 3600), parseStepLine("Lascia marinare tutta la notte.", emptyList()).allDurationsSec)
+
+        // Clamp natural single timer > 7 days to MAX_TIMER_DURATION_SEC
+        assertEquals(listOf(MAX_TIMER_DURATION_SEC), parseStepLine("Stagiona per 200 ore.", emptyList()).allDurationsSec)
+
+        // Non-temporal word quantities must NOT create timers
+        assertTrue(parseStepLine("Sbatti due uova con tre cucchiai di latte.", emptyList()).allDurationsSec.isEmpty())
     }
 }

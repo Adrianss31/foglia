@@ -25,10 +25,10 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -45,6 +45,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -98,20 +100,19 @@ fun TimersScreen(
                 .padding(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            FilterChip(
-                selected = true,
+            AssistChip(
                 onClick = { showCustomDialog = true },
                 leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
                 label = { Text("Personalizza") },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                    selectedLabelColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                    selectedLeadingIconColor = MaterialTheme.colorScheme.onTertiaryContainer
-                )
+                colors = AssistChipDefaults.assistChipColors(
+                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                    labelColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    leadingIconContentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                ),
+                border = null
             )
             listOf(180 to "+ 3 min", 300 to "+ 5 min", 600 to "+ 10 min", 900 to "+ 15 min").forEach { (sec, label) ->
-                FilterChip(
-                    selected = false,
+                AssistChip(
                     onClick = { onStartCustomTimer(sec, "Timer rapido ${sec / 60} min") },
                     label = { Text(label) }
                 )
@@ -220,11 +221,18 @@ fun TimersScreen(
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val primaryActionDesc = when {
+                                t.finished -> "Ripeti timer ${t.label}, durata ${formatClock(t.originalSec ?: t.totalSec)}"
+                                t.running -> "Pausa timer ${t.label}, ${formatClock(t.remainingSec)} rimanenti"
+                                else -> "Riprendi timer ${t.label}, ${formatClock(t.remainingSec)} rimanenti"
+                            }
                             FilledTonalButton(
                                 onClick = {
                                     if (t.finished) onRestart(t.id) else onToggle(t.id)
                                 },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .semantics { contentDescription = primaryActionDesc },
                                 shape = RoundedCornerShape(12.dp)
                             ) {
                                 Text(
@@ -239,10 +247,12 @@ fun TimersScreen(
                             }
                             FilledTonalButton(
                                 onClick = { onAddMinute(t.id) },
+                                modifier = Modifier.semantics { contentDescription = "Aggiungi 1 minuto al timer ${t.label}" },
                                 shape = RoundedCornerShape(12.dp)
                             ) { Text("+1m") }
                             FilledTonalButton(
                                 onClick = { onRemove(t.id) },
+                                modifier = Modifier.semantics { contentDescription = "Chiudi timer ${t.label}" },
                                 shape = RoundedCornerShape(12.dp)
                             ) { Text("Chiudi") }
                         }

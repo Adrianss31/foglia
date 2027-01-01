@@ -148,15 +148,43 @@ internal object AtomicJsonStorage {
         return null to false
     }
 
+    internal fun pruneQuarantineAndOrphanTmp(
+        target: File,
+        maxQuarantineFiles: Int = 3
+    ) {
+        val dir = target.parentFile ?: return
+        val files = dir.listFiles() ?: return
+        val basePrefix = "${target.name}.corrupt-"
+        val bakPrefix = "${backupFileFor(target).name}.corrupt-"
+        // Keep only the latest N quarantine files per prefix
+        for (prefix in listOf(basePrefix, bakPrefix)) {
+            val matching = files
+                .filter { it.isFile && it.name.startsWith(prefix) }
+                .sortedByDescending { it.name }
+            matching.drop(maxQuarantineFiles.coerceAtLeast(1)).forEach { old ->
+                runCatching { old.delete() }
+            }
+        }
+        // Clean up orphaned .tmp / .bak.tmp files left by interrupted atomic writes
+        val tmpPrefix = "${target.name}."
+        files.filter { f ->
+            f.isFile && f.name.startsWith(tmpPrefix) && (f.name.endsWith(".tmp") || f.name.endsWith(".bak.tmp"))
+        }.forEach { orphan ->
+            runCatching { orphan.delete() }
+        }
+    }
+
     fun <T> readWithQuarantineFallback(
         target: File,
         defaultValue: T,
         decode: (String) -> T,
         onError: (String, Throwable) -> Unit = { _, _ -> },
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        maxQuarantineFiles: Int = 3
     ): StorageLoadResult<T> {
         val bak = backupFileFor(target)
         if (!target.exists() && !bak.exists()) {
+            pruneQuarantineAndOrphanTmp(target, maxQuarantineFiles)
             return StorageLoadResult(value = defaultValue)
         }
         val (decoded, fromBackup) = readWithBackupFallback(
@@ -172,19 +200,24 @@ internal object AtomicJsonStorage {
                     writeAtomically(target, content, keepBackup = false)
                 }.onFailure { onError("Failed to heal ${target.name} from backup", it) }
             }
+            pruneQuarantineAndOrphanTmp(target, maxQuarantineFiles)
             return StorageLoadResult(value = decoded, recoveredFromBackup = fromBackup)
         }
 
-        // Quarantine corrupted primary file so subsequent saves never overwrite .bak with corrupt data
-        if (target.exists()) {
-            val quarantine = File(target.parentFile, "${target.name}.corrupt-$nowMs")
+        // Quarantine both corrupted primary and corrupted .bak so subsequent launches do not repeat the reset warning
+        fun quarantineFile(file: File) {
+            if (!file.exists()) return
+            val quarantine = File(file.parentFile, "${file.name}.corrupt-$nowMs")
             runCatching {
-                if (!target.renameTo(quarantine)) {
-                    target.copyTo(quarantine, overwrite = true)
-                    target.delete()
+                if (!file.renameTo(quarantine)) {
+                    file.copyTo(quarantine, overwrite = true)
+                    file.delete()
                 }
-            }.onFailure { onError("Failed to quarantine corrupted ${target.name}", it) }
+            }.onFailure { onError("Failed to quarantine corrupted ${file.name}", it) }
         }
+        quarantineFile(target)
+        quarantineFile(bak)
+        pruneQuarantineAndOrphanTmp(target, maxQuarantineFiles)
         return StorageLoadResult(value = defaultValue, resetDueToCorruption = true)
     }
 

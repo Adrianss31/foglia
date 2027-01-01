@@ -79,6 +79,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -217,10 +218,15 @@ fun RecipeDetailScreen(
                     IconButton(onClick = onOpenEdit) {
                         Icon(Icons.Rounded.Edit, contentDescription = "Modifica rapida")
                     }
-                    IconButton(onClick = onToggleFavorite) {
+                    IconButton(
+                        onClick = onToggleFavorite,
+                        modifier = Modifier.semantics {
+                            stateDescription = if (recipe.favorite) "Preferita" else "Non preferita"
+                        }
+                    ) {
                         Icon(
                             if (recipe.favorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                            contentDescription = "Preferita",
+                            contentDescription = if (recipe.favorite) "Rimuovi dalle preferite" else "Aggiungi alle preferite",
                             tint = if (recipe.favorite) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface
                         )
                     }

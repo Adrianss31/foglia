@@ -2,6 +2,7 @@ package io.github.adrianss31.foglia.ui
 
 import android.Manifest
 import android.app.Activity
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -72,10 +73,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import io.github.adrianss31.foglia.data.BackupImportMode
 import io.github.adrianss31.foglia.data.formatShoppingListText
 import io.github.adrianss31.foglia.timer.CookSessionNotification
+import io.github.adrianss31.foglia.timer.TimerService
 
 private enum class AppScreen(val depth: Int) {
     LIBRARY(0),
@@ -179,8 +182,13 @@ fun FogliaApp(
 
     var notifDeniedNoticeShown by rememberSaveable { mutableStateOf(false) }
 
-    fun openAppNotificationSettings(ctx: Context) {
-        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+    fun openAppNotificationSettings(ctx: Context, channelId: String? = null) {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && channelId != null) {
+            Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+                putExtra(Settings.EXTRA_CHANNEL_ID, channelId)
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
                 putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
             }
@@ -197,13 +205,16 @@ fun FogliaApp(
         }
     }
 
-    fun showNotificationsDisabledHintOnce() {
+    fun showNotificationsDisabledHintOnce(
+        message: String = "Notifiche disattivate: mancheranno avvisi timer e ricetta in corso",
+        channelId: String? = null
+    ) {
         if (notifDeniedNoticeShown) return
         notifDeniedNoticeShown = true
         viewModel.showSnackbar(
-            msg = "Notifiche disattivate: mancheranno avvisi timer e ricetta in corso",
+            msg = message,
             actionLabel = "Impostazioni",
-            onAction = { openAppNotificationSettings(context) }
+            onAction = { openAppNotificationSettings(context, channelId) }
         )
     }
 
@@ -215,27 +226,58 @@ fun FogliaApp(
         }
     }
 
-    fun requestNotificationPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        val granted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.POST_NOTIFICATIONS
-        ) == PackageManager.PERMISSION_GRANTED
-        if (granted) return
-        val activity = context as? Activity
-        val shouldShowRationale = activity != null &&
-            ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.POST_NOTIFICATIONS)
-        if (!notifPermissionRequested || shouldShowRationale) {
-            viewModel.markNotifPermissionRequested()
-            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else {
+    fun requestNotificationPermissionIfNeeded(forTimer: Boolean = true) {
+        // 1) Runtime permission check on Android 13+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                val activity = context as? Activity
+                val shouldShowRationale = activity != null &&
+                    ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.POST_NOTIFICATIONS)
+                if (!notifPermissionRequested || shouldShowRationale) {
+                    viewModel.markNotifPermissionRequested()
+                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    showNotificationsDisabledHintOnce()
+                }
+                return
+            }
+        }
+
+        // 2) App-level notifications check (covers Android <= 12 and system-level disable)
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) {
             showNotificationsDisabledHintOnce()
+            return
+        }
+
+        // 3) Channel-level check on Android 8+ (detects muted/disabled alert or cook-session channels)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            TimerService.ensureChannels(context)
+            CookSessionNotification.ensureChannel(context)
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val channelToCheck = if (forTimer) {
+                TimerService.CHANNEL_ALERT
+            } else {
+                val alertMuted = nm.getNotificationChannel(TimerService.CHANNEL_ALERT)?.importance == NotificationManager.IMPORTANCE_NONE
+                if (alertMuted) TimerService.CHANNEL_ALERT else CookSessionNotification.CHANNEL_COOK_SESSION
+            }
+            val ch = nm.getNotificationChannel(channelToCheck)
+            if (ch != null && ch.importance == NotificationManager.IMPORTANCE_NONE) {
+                val label = if (channelToCheck == TimerService.CHANNEL_ALERT) "Scadenza timer" else "Ricetta in corso"
+                showNotificationsDisabledHintOnce(
+                    message = "Canale \"$label\" disattivato: riattivalo per ricevere gli avvisi",
+                    channelId = channelToCheck
+                )
+            }
         }
     }
 
     LaunchedEffect(currentScreen) {
         if (currentScreen == AppScreen.COOK) {
-            requestNotificationPermissionIfNeeded()
+            requestNotificationPermissionIfNeeded(forTimer = false)
         }
     }
 
@@ -246,7 +288,7 @@ fun FogliaApp(
         stepIndex: Int? = null,
         stepTimerIndex: Int? = null
     ) {
-        requestNotificationPermissionIfNeeded()
+        requestNotificationPermissionIfNeeded(forTimer = true)
         viewModel.startTimer(seconds, label, recipeId, stepIndex, stepTimerIndex)
     }
 

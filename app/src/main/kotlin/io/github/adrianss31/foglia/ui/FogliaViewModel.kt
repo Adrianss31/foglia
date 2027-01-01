@@ -232,6 +232,14 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         if (corruptedParts.isNotEmpty()) {
             showSnackbar("Dati danneggiati (${corruptedParts.joinToString(", ")}): ripristinati ai valori predefiniti")
         }
+        val recoveredParts = buildList {
+            if (prefsLoad.recoveredFromBackup) add("preferenze")
+            if (shoppingLoad.recoveredFromBackup) add("lista spesa")
+            if (TimerManager.lastInitRecoveredFromBackup) add("timer")
+        }
+        if (recoveredParts.isNotEmpty()) {
+            showSnackbar("Dati recuperati dalla copia di sicurezza (${recoveredParts.joinToString(", ")}): verifica eventuali modifiche recenti")
+        }
 
         viewModelScope.launch {
             val result = repo.loadRecipes()

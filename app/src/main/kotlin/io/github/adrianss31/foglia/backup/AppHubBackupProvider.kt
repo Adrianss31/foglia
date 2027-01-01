@@ -232,59 +232,8 @@ class AppHubBackupProvider : ContentProvider() {
         return true
     }
 
-    private fun isDefaultExcluded(relPath: String, file: File): Boolean {
-        val name = file.name
-        if (name == STAGING_ZIP_NAME ||
-            name == EXPORT_ZIP_NAME ||
-            name.startsWith("$EXPORT_ZIP_NAME.") ||
-            name.endsWith(".apphub_tmp") ||
-            name.endsWith(".part")
-        ) {
-            return true
-        }
-        if (relPath.startsWith("databases/")) {
-            if (name.startsWith("androidx.work.workdb") ||
-                name.startsWith("com.google.android.datatransport") ||
-                name.startsWith("com.google.firebase") ||
-                name.endsWith("-journal")
-            ) {
-                return true
-            }
-        }
-        if (relPath.startsWith("shared_prefs/")) {
-            if (name.startsWith("androidx.work.util.") ||
-                name.startsWith("com.google.android.gms.") ||
-                name == "WebViewChromiumPrefs.xml" ||
-                name.endsWith(".bak")
-            ) {
-                return true
-            }
-        }
-        if (relPath.startsWith("files/")) {
-            if (name == "generatefid.lock" ||
-                name.startsWith("PersistedInstallation") ||
-                name == "profileInstalled" ||
-                name == "rList" ||
-                name == "before-restore.json" ||
-                name.endsWith(".lock")
-            ) {
-                return true
-            }
-        }
-        if (relPath.startsWith("app_webview/")) {
-            val excludedSegments = listOf(
-                "/Cache/",
-                "/Code Cache/",
-                "/GPUCache/",
-                "/ShaderCache/",
-                "/GrShaderCache/",
-                "/DawnCache/",
-                "/Service Worker/",
-            )
-            if (excludedSegments.any { relPath.contains(it) }) return true
-        }
-        return false
-    }
+    private fun isDefaultExcluded(relPath: String, file: File): Boolean =
+        isExcludedBackupEntry(relPath, file.name)
 
     private fun checkpointWalDatabases(ctx: Context) {
         val dbDir = File(dataRootDir(ctx), "databases")
@@ -373,6 +322,65 @@ class AppHubBackupProvider : ContentProvider() {
     }
 
     companion object {
+        internal fun isTransientQuarantineOrTempFile(fileName: String): Boolean =
+            fileName.contains(".corrupt-") ||
+                fileName.endsWith(".tmp") ||
+                fileName.endsWith(".bak.tmp")
+
+        internal fun isExcludedBackupEntry(relPath: String, name: String): Boolean {
+            if (name == STAGING_ZIP_NAME ||
+                name == EXPORT_ZIP_NAME ||
+                name.startsWith("$EXPORT_ZIP_NAME.") ||
+                name.endsWith(".apphub_tmp") ||
+                name.endsWith(".part") ||
+                isTransientQuarantineOrTempFile(name)
+            ) {
+                return true
+            }
+            if (relPath.startsWith("databases/")) {
+                if (name.startsWith("androidx.work.workdb") ||
+                    name.startsWith("com.google.android.datatransport") ||
+                    name.startsWith("com.google.firebase") ||
+                    name.endsWith("-journal")
+                ) {
+                    return true
+                }
+            }
+            if (relPath.startsWith("shared_prefs/")) {
+                if (name.startsWith("androidx.work.util.") ||
+                    name.startsWith("com.google.android.gms.") ||
+                    name == "WebViewChromiumPrefs.xml" ||
+                    name.endsWith(".bak")
+                ) {
+                    return true
+                }
+            }
+            if (relPath.startsWith("files/")) {
+                if (name == "generatefid.lock" ||
+                    name.startsWith("PersistedInstallation") ||
+                    name == "profileInstalled" ||
+                    name == "rList" ||
+                    name == "before-restore.json" ||
+                    name.endsWith(".lock")
+                ) {
+                    return true
+                }
+            }
+            if (relPath.startsWith("app_webview/")) {
+                val excludedSegments = listOf(
+                    "/Cache/",
+                    "/Code Cache/",
+                    "/GPUCache/",
+                    "/ShaderCache/",
+                    "/GrShaderCache/",
+                    "/DawnCache/",
+                    "/Service Worker/",
+                )
+                if (excludedSegments.any { relPath.contains(it) }) return true
+            }
+            return false
+        }
+
         internal fun resolveSafeTargetStatic(root: File, relativePath: String): File {
             require(!relativePath.startsWith("/") && !relativePath.contains("..")) {
                 "Percorso ZIP non sicuro: $relativePath"
@@ -417,6 +425,11 @@ class AppHubBackupProvider : ContentProvider() {
                         val entry = zis.nextEntry ?: break
                         val name = entry.name.replace('\\', '/')
                         if (!entry.isDirectory) {
+                            val baseName = name.substringAfterLast('/')
+                            if (isTransientQuarantineOrTempFile(baseName)) {
+                                zis.closeEntry()
+                                continue
+                            }
                             if (seenEntries.size >= maxEntries) {
                                 throw IOException("Archivio di ripristino troppo grande: troppi file (limite $maxEntries)")
                             }

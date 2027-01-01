@@ -525,10 +525,8 @@ fun CookModeScreen(
                             onClick = {
                                 val nextRate = nextTtsSpeechRate(ttsSpeechRate)
                                 onChangeTtsSpeechRate(nextRate)
-                                if (isSpeaking) {
-                                    ttsEngine?.stop()
-                                    speakCurrentStep(nextRate)
-                                }
+                                // Apply for subsequent utterances without interrupting/restarting current speech (#167)
+                                ttsEngine?.setSpeechRate(nextRate.coerceIn(0.5f, 2.0f))
                             },
                             color = if (kotlin.math.abs(ttsSpeechRate - 1.0f) > 0.05f) {
                                 MaterialTheme.colorScheme.secondaryContainer

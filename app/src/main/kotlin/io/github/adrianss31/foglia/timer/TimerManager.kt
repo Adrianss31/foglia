@@ -29,6 +29,10 @@ object TimerManager {
     var lastInitResetDueToCorruption: Boolean = false
         private set
 
+    @Volatile
+    var lastInitRecoveredFromBackup: Boolean = false
+        private set
+
     @Synchronized
     fun ensureInitialized(context: Context): List<ActiveTimer> {
         if (initialized) return emptyList()
@@ -37,6 +41,7 @@ object TimerManager {
         val now = System.currentTimeMillis()
         val loadResult = repo.loadTimersWithStatusSync()
         lastInitResetDueToCorruption = loadResult.resetDueToCorruption
+        lastInitRecoveredFromBackup = loadResult.recoveredFromBackup
         val (restored, expiredOffline) = reconcileTimersOnBoot(loadResult.value, now)
         _timers.value = restored
         if (!loadResult.resetDueToCorruption) {
