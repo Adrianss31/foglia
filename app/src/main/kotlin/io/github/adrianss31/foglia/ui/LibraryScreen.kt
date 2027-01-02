@@ -110,6 +110,7 @@ import kotlinx.coroutines.flow.StateFlow
 @Composable
 fun LibraryScreen(
     recipes: List<Recipe>,
+    recipesLoaded: Boolean = true,
     timersFlow: StateFlow<List<ActiveTimer>>,
     onlyFavorites: Boolean,
     showArchived: Boolean = false,
@@ -162,7 +163,8 @@ fun LibraryScreen(
         if (viewingArchive) recipes.filter { it.archived } else recipes.filter { !it.archived }
     }
 
-    LaunchedEffect(scopedRecipes, onlyFavorites, viewingArchive) {
+    LaunchedEffect(recipesLoaded, scopedRecipes, onlyFavorites, viewingArchive) {
+        if (!recipesLoaded) return@LaunchedEffect
         if (selectedIds.isNotEmpty()) {
             val validIds = scopedRecipes.mapTo(HashSet()) { it.id }
             val next = selectedIds.intersect(validIds)
@@ -184,20 +186,22 @@ fun LibraryScreen(
         core + usedExtra
     }
 
-    LaunchedEffect(visibleCategories, selectedFilter) {
+    LaunchedEffect(recipesLoaded, visibleCategories, selectedFilter) {
+        if (!recipesLoaded) return@LaunchedEffect
         if (selectedFilter in ALL_CATEGORIES && selectedFilter !in visibleCategories) {
             selectedFilter = "all"
         }
     }
-    LaunchedEffect(availableTags, selectedTag) {
+    LaunchedEffect(recipesLoaded, availableTags, selectedTag) {
+        if (!recipesLoaded) return@LaunchedEffect
         val tag = selectedTag
         if (tag != null && availableTags.none { it.first == tag }) {
             selectedTag = null
         }
     }
 
-    val effectiveFilter = if (selectedFilter in ALL_CATEGORIES && selectedFilter !in visibleCategories) "all" else selectedFilter
-    val effectiveTag = selectedTag?.takeIf { tag -> availableTags.any { it.first == tag } }
+    val effectiveFilter = if (recipesLoaded && selectedFilter in ALL_CATEGORIES && selectedFilter !in visibleCategories) "all" else selectedFilter
+    val effectiveTag = if (recipesLoaded) selectedTag?.takeIf { tag -> availableTags.any { it.first == tag } } else selectedTag
 
     var filtersInitialized by remember { mutableStateOf(false) }
     LaunchedEffect(searchQuery, effectiveFilter, effectiveTag, onlyFavorites, sortOrder) {
@@ -550,8 +554,8 @@ fun LibraryScreen(
             return
         }
 
-        // Empty Library State
-        if (recipes.isEmpty() && !onlyFavorites) {
+        // Empty Library State (only once initial load has finished, avoiding flash)
+        if (recipesLoaded && recipes.isEmpty() && !onlyFavorites) {
             ActiveTimerMiniBanner(timersFlow = timersFlow, onOpenTimers = onOpenTimers)
             Column(
                 modifier = Modifier
@@ -747,7 +751,9 @@ fun LibraryScreen(
             }
         }
 
-        if (filtered.isEmpty()) {
+        if (!recipesLoaded && filtered.isEmpty()) {
+            Spacer(Modifier.weight(1f))
+        } else if (filtered.isEmpty()) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp, horizontal = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,

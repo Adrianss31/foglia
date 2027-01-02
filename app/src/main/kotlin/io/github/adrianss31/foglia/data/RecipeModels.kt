@@ -180,6 +180,16 @@ data class ShoppingItem(
 const val MAX_SERVINGS = 20
 const val MAX_INGREDIENT_AMOUNT = 100_000.0
 const val MAX_TIMER_DURATION_SEC = 86_400 * 7
+const val MAX_SHARED_IMPORT_CHARS = 32_000
+
+fun truncateSharedImportText(raw: String, maxChars: Int = MAX_SHARED_IMPORT_CHARS): Pair<String, Boolean> {
+    val safeLimit = maxChars.coerceAtLeast(1)
+    return if (raw.length > safeLimit) {
+        raw.take(safeLimit) to true
+    } else {
+        raw to false
+    }
+}
 
 fun computeAdjustedServings(current: Int, delta: Int, maxServings: Int = MAX_SERVINGS): Int {
     if (delta == 0) return current.coerceAtLeast(1)
@@ -829,15 +839,26 @@ fun formatStepIngredientQuantity(ing: Ingredient, factor: Double, stepFraction: 
 
 fun formatClock(seconds: Int): String {
     val s = seconds.coerceAtLeast(0)
-    return if (s >= 3600) {
-        val h = s / 3600
-        val m = (s % 3600) / 60
-        val r = s % 60
-        "%d:%02d:%02d".format(h, m, r)
-    } else {
-        val m = s / 60
-        val r = s % 60
-        "%02d:%02d".format(m, r)
+    return when {
+        s >= 86_400 -> {
+            val d = s / 86_400
+            val rem = s % 86_400
+            val h = rem / 3600
+            val m = (rem % 3600) / 60
+            val r = rem % 60
+            "${d}g %02d:%02d:%02d".format(h, m, r)
+        }
+        s >= 3600 -> {
+            val h = s / 3600
+            val m = (s % 3600) / 60
+            val r = s % 60
+            "%d:%02d:%02d".format(h, m, r)
+        }
+        else -> {
+            val m = s / 60
+            val r = s % 60
+            "%02d:%02d".format(m, r)
+        }
     }
 }
 
@@ -845,6 +866,15 @@ fun formatDurationShort(seconds: Int): String {
     val s = seconds.coerceAtLeast(0)
     return when {
         s < 60 -> "$s sec"
+        s >= 86_400 -> {
+            val d = s / 86_400
+            val h = (s % 86_400) / 3600
+            if (h == 0) {
+                if (d == 1) "1 giorno" else "$d giorni"
+            } else {
+                "${d}g ${h}h"
+            }
+        }
         s >= 3600 -> {
             val h = s / 3600
             val m = (s % 3600) / 60
@@ -852,6 +882,25 @@ fun formatDurationShort(seconds: Int): String {
         }
         s % 60 == 0 -> "${s / 60} min"
         else -> "${s / 60}m ${s % 60}s"
+    }
+}
+
+fun formatDurationSpoken(seconds: Int): String {
+    val s = seconds.coerceAtLeast(0)
+    val d = s / 86_400
+    val h = (s % 86_400) / 3600
+    val m = (s % 3600) / 60
+    val r = s % 60
+    val parts = buildList {
+        if (d > 0) add(if (d == 1) "1 giorno" else "$d giorni")
+        if (h > 0) add(if (h == 1) "1 ora" else "$h ore")
+        if (m > 0) add(if (m == 1) "1 minuto" else "$m minuti")
+        if (r > 0 && d == 0) add(if (r == 1) "1 secondo" else "$r secondi")
+    }
+    return when (parts.size) {
+        0 -> "0 secondi"
+        1 -> parts[0]
+        else -> parts.dropLast(1).joinToString(", ") + " e " + parts.last()
     }
 }
 
@@ -1024,6 +1073,7 @@ private val UNIT_LIST = listOf(
     "filetti", "filetto", "vasetti", "vasetto",
     "bustine", "bustina", "scatole", "scatola",
     "lattine", "lattina", "pizzichi", "pizzico",
+    "manciate", "manciata",
     "ciuffi", "ciuffo", "foglie", "foglia",
     "grammi", "grammo", "litri", "litro", "chili", "chilo", "etti", "etto",
     "tazze", "tazza", "fette", "fetta",
@@ -1246,13 +1296,28 @@ private val WORD_ING_REGEX = Regex(
 
 private val UN_PO_PREFIX_REGEX = Regex("""^un\s+p[oò]['’]?(?:\s+|$)""", RegexOption.IGNORE_CASE)
 
-private val COLON_QTY_ONLY_REGEX = Regex(
-    """^($NUM_TOKEN)(?:\s*[-–—]\s*($NUM_TOKEN))?\s*(?:($UNIT_LIST)\.?)?$""",
+private val COLLECTIVE_PAIO_REGEX = Regex(
+    """^(?:un|uno)\s+paio\s+(?:di|d['’])\s*(.+)$""",
+    RegexOption.IGNORE_CASE
+)
+
+private val COLLECTIVE_DOZZINA_REGEX = Regex(
+    """^(una|mezza|mezzo|due|tre|quattro|cinque|\d+)\s+(?:dozzina|dozzine)\s+(?:di|d['’])\s*(.+)$""",
+    RegexOption.IGNORE_CASE
+)
+
+private val WORD_FRACTION_OF_REGEX = Regex(
+    """^(un|uno|due|tre)\s+(quarto|quarti|terzo|terzi)\s+(?:di|d['’])\s*(.+)$""",
+    RegexOption.IGNORE_CASE
+)
+
+private val COLON_QTY_WITH_NOTE_REGEX = Regex(
+    """^($NUM_TOKEN)(?:\s*[-–—]\s*($NUM_TOKEN))?(?:\s*($UNIT_LIST)(?=\s|$|\.|,|\())?\.?(?:\s*(\([^)]+\))|\s*,\s*([^,]+)|\s+([\p{L}]{2,}(?:\s+[\p{L}]{2,})?))?$""",
     RegexOption.IGNORE_CASE
 )
 
 private val COLON_WORD_QTY_ONLY_REGEX = Regex(
-    """^($WORD_NUM_TOKEN)(?:\s+($UNIT_LIST)\.?)?$""",
+    """^($WORD_NUM_TOKEN)(?:\s+($UNIT_LIST)\.?)?(?:\s*(\([^)]+\))|\s*,\s*([^,]+))?$""",
     RegexOption.IGNORE_CASE
 )
 
@@ -1266,6 +1331,35 @@ fun parseIngredientLine(rawLine: String): Ingredient {
     }
     QB_SUFFIX_REGEX.matchEntire(clean)?.let { m ->
         return Ingredient(amount = null, unit = "q.b.", name = m.groupValues[1].trim().trimEnd(',', ':'))
+    }
+
+    // Handle Italian collective & fractional word quantities BEFORE generic numeric/word regexes (#175)
+    COLLECTIVE_PAIO_REGEX.matchEntire(clean)?.let { m ->
+        val name = m.groupValues[1].trim()
+        if (name.isNotEmpty()) return Ingredient(amount = 2.0, unit = "", name = name)
+    }
+    COLLECTIVE_DOZZINA_REGEX.matchEntire(clean)?.let { m ->
+        val rawCount = m.groupValues[1].lowercase()
+        val mult = rawCount.toDoubleOrNull() ?: ITALIAN_WORD_NUMBERS[rawCount]
+        val name = m.groupValues[2].trim()
+        if (mult != null && name.isNotEmpty()) {
+            return Ingredient(amount = mult * 12.0, unit = "", name = name)
+        }
+    }
+    WORD_FRACTION_OF_REGEX.matchEntire(clean)?.let { m ->
+        val numWord = m.groupValues[1].lowercase()
+        val denWord = m.groupValues[2].lowercase()
+        val name = m.groupValues[3].trim()
+        val frac = when {
+            (numWord == "un" || numWord == "uno") && denWord == "quarto" -> 0.25
+            numWord == "tre" && denWord == "quarti" -> 0.75
+            (numWord == "un" || numWord == "uno") && denWord == "terzo" -> 1.0 / 3.0
+            numWord == "due" && denWord == "terzi" -> 2.0 / 3.0
+            else -> null
+        }
+        if (frac != null && name.isNotEmpty()) {
+            return Ingredient(amount = frac, unit = "", name = name)
+        }
     }
 
     val match = ING_REGEX.find(clean)
@@ -1306,30 +1400,46 @@ fun parseIngredientLine(rawLine: String): Ingredient {
         }
     }
 
-    // Fallback: "Nome: quantità [unità]" (e.g. "Farina 00: 500 g", "Uova: 3", "Latte: 500 ml")
+    // Fallback: "Nome: quantità [unità] [nota]" (e.g. "Farina 00: 500 g (setacciata)", "Uova: 3 medie", "Latte: 500 ml, intero")
     val colonIdx = clean.indexOf(':')
     if (colonIdx > 0 && colonIdx < clean.lastIndex) {
         val namePart = clean.substring(0, colonIdx).trim()
         val qtyPart = clean.substring(colonIdx + 1).trim()
         if (namePart.isNotEmpty() && qtyPart.isNotEmpty()) {
-            COLON_QTY_ONLY_REGEX.matchEntire(qtyPart)?.let { cm ->
+            COLON_QTY_WITH_NOTE_REGEX.matchEntire(qtyPart)?.let { cm ->
                 val rawAmt = parseFractionToken(cm.groupValues[1])
                 val rawMax = cm.groupValues[2].takeIf { it.isNotBlank() }?.let { parseFractionToken(it) }
                 val unit = cm.groupValues[3].trim()
+                val parenNote = cm.groupValues[4].trim()
+                val commaNote = cm.groupValues[5].trim()
+                val trailingAdj = cm.groupValues[6].trim()
                 if (rawAmt != null) {
+                    val fullName = when {
+                        parenNote.isNotEmpty() -> "$namePart $parenNote"
+                        commaNote.isNotEmpty() -> "$namePart, $commaNote"
+                        trailingAdj.isNotEmpty() -> "$namePart $trailingAdj"
+                        else -> namePart
+                    }
                     val (normMin, normMax) = if (rawMax != null && rawMax < rawAmt) rawMax to rawAmt else rawAmt to rawMax
                     val (extAmt, extMax, extUnit) = normalizeExtendedMetricUnit(normMin, normMax, unit)
                     val (finalAmt, finalMax, finalUnit) = convertImperialToMetric(extAmt, extMax, extUnit)
-                    return Ingredient(amount = finalAmt, unit = finalUnit, name = namePart, maxAmount = finalMax)
+                    return Ingredient(amount = finalAmt, unit = finalUnit, name = fullName, maxAmount = finalMax)
                 }
             }
             COLON_WORD_QTY_ONLY_REGEX.matchEntire(qtyPart)?.let { wm ->
                 val wordAmt = ITALIAN_WORD_NUMBERS[wm.groupValues[1].lowercase()]
                 val unit = wm.groupValues[2].trim()
+                val parenNote = wm.groupValues[3].trim()
+                val commaNote = wm.groupValues[4].trim()
                 if (wordAmt != null) {
+                    val fullName = when {
+                        parenNote.isNotEmpty() -> "$namePart $parenNote"
+                        commaNote.isNotEmpty() -> "$namePart, $commaNote"
+                        else -> namePart
+                    }
                     val (extAmt, extMax, extUnit) = normalizeExtendedMetricUnit(wordAmt, null, unit)
                     val (finalAmt, finalMax, finalUnit) = convertImperialToMetric(extAmt, extMax, extUnit)
-                    return Ingredient(amount = finalAmt, unit = finalUnit, name = namePart, maxAmount = finalMax)
+                    return Ingredient(amount = finalAmt, unit = finalUnit, name = fullName, maxAmount = finalMax)
                 }
             }
         }
@@ -1849,15 +1959,19 @@ fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
 
     for (i in 1 until lines.size) {
         val line = lines[i]
-        val low = line.lowercase()
+        val cleanMetaLine = line.replace(Regex("""^[-*•]\s*"""), "").replace("**", "").replace("__", "").trim()
+        val low = cleanMetaLine.lowercase()
         val isHeaderTimeLine = low.startsWith("porzioni:") || low.startsWith("tempo:") ||
             low.startsWith("tempo ") || low.startsWith("totale:") || low.startsWith("cottura:") ||
             low.startsWith("categoria:") || low.startsWith("tag:") || low.startsWith("tags:") ||
+            low.startsWith("difficoltà:") || low.startsWith("difficolta:") ||
+            low.startsWith("fonte:") || low.startsWith("calorie:") ||
+            low.startsWith("resa:") || low.startsWith("dosi:") ||
             (low.startsWith("per ") && low.contains("min")) ||
-            (low.startsWith("preparazione:") && parseTimeFromText(line) != null)
+            (low.startsWith("preparazione:") && parseTimeFromText(cleanMetaLine) != null)
         if (isHeaderTimeLine) {
             inRecipeNoteBlock = false
-            headerLines += line
+            headerLines += cleanMetaLine
             continue
         }
         if (ING_SECTION_HEADER_REGEX.matches(line)) {
@@ -1943,6 +2057,8 @@ fun parseLLMRecipeDetailed(raw: String): ParsedRecipeResult? {
     if (rawIngredients.isEmpty() || rawSteps.isEmpty()) return null
 
     val headerBlock = (listOf(lines[0]) + headerLines).joinToString("\n")
+        .replace("**", "")
+        .replace("__", "")
     val headerLower = headerBlock.lowercase()
 
     val servings = Regex("""(?:porzioni|persone)\s*:?\s*(\d+)""")
@@ -2139,6 +2255,7 @@ fun canonicalShoppingUnit(unit: String): String {
         "scatola", "scatole" -> "scatole"
         "lattina", "lattine", "latta" -> "lattine"
         "pizzico", "pizzichi" -> "pizzichi"
+        "manciata", "manciate" -> "manciate"
         "ciuffo", "ciuffi" -> "ciuffi"
         "mazzetto", "mazzetti" -> "mazzetti"
         "presa", "prese" -> "prese"
@@ -2200,6 +2317,7 @@ private fun formatMergedUnitAndAmounts(
         fallbackUnit == "cucchiaini" && baseAmount != null && abs(baseAmount - 1.0) < 0.01 && baseMax == null -> "cucchiaino"
         fallbackUnit == "tazze" && baseAmount != null && abs(baseAmount - 1.0) < 0.01 && baseMax == null -> "tazza"
         fallbackUnit == "spicchi" && baseAmount != null && abs(baseAmount - 1.0) < 0.01 && baseMax == null -> "spicchio"
+        fallbackUnit == "manciate" && baseAmount != null && abs(baseAmount - 1.0) < 0.01 && baseMax == null -> "manciata"
         fallbackUnit == "filetti" && baseAmount != null && abs(baseAmount - 1.0) < 0.01 && baseMax == null -> "filetto"
         else -> fallbackUnit
     }

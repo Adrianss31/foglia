@@ -11,8 +11,8 @@ android {
     applicationId = "io.github.adrianss31.foglia"
     minSdk = 24
     targetSdk = 36
-    versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 29
-    versionName = System.getenv("VERSION_NAME")?.removePrefix("v") ?: "1.27.0"
+    versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 30
+    versionName = System.getenv("VERSION_NAME")?.removePrefix("v") ?: "1.28.0"
   }
 
   signingConfigs {

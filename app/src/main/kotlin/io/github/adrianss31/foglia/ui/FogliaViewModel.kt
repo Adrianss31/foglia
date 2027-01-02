@@ -39,6 +39,7 @@ import io.github.adrianss31.foglia.data.remapCheckedIngredientsAfterEdit
 import io.github.adrianss31.foglia.data.resolveResumeCookShortcutTarget
 import io.github.adrianss31.foglia.data.restoreRecipeCookedStats
 import io.github.adrianss31.foglia.data.toggleStepIngredientState
+import io.github.adrianss31.foglia.data.truncateSharedImportText
 import io.github.adrianss31.foglia.data.undoBackupImportSurgically
 import io.github.adrianss31.foglia.data.updateShoppingItemInList
 import io.github.adrianss31.foglia.data.updatedServingsAfterRecipeEdit
@@ -299,6 +300,7 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
         val previous = _recipes.value
         val gen = recipesWriteGen.incrementAndGet()
         _recipes.value = updated
+        syncResumeCookShortcut()
         viewModelScope.launch {
             recipesSaveMutex.withLock {
                 // Always persist the latest snapshot if a newer edit arrived while waiting
@@ -309,6 +311,7 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
                         // Only roll back if no newer edit has superseded this one
                         if (gen == recipesWriteGen.get()) {
                             _recipes.value = previous
+                            syncResumeCookShortcut()
                         }
                         showSnackbar("Errore nel salvataggio: modifiche non salvate")
                     }
@@ -358,7 +361,11 @@ class FogliaViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onSharedTextReceived(text: String) {
         if (text.isNotBlank()) {
-            _incomingSharedText.value = text
+            val (bounded, truncated) = truncateSharedImportText(text)
+            _incomingSharedText.value = bounded
+            if (truncated) {
+                showSnackbar("Testo molto lungo: importati i primi 32.000 caratteri")
+            }
         }
     }
 

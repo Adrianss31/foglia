@@ -2895,4 +2895,112 @@ class FogliaReliabilityTest {
         // Non-temporal word quantities must NOT create timers
         assertTrue(parseStepLine("Sbatti due uova con tre cucchiai di latte.", emptyList()).allDurationsSec.isEmpty())
     }
+
+    // --- Issue #172: Shared/PROCESS_TEXT truncation cap ---
+
+    @Test
+    fun truncateSharedImportText_capsOversizeInputAndPreservesNormalText() {
+        val short = "Ricetta breve"
+        val (same, wasShortTruncated) = truncateSharedImportText(short, maxChars = 100)
+        assertEquals(short, same)
+        assertFalse(wasShortTruncated)
+
+        val huge = "a".repeat(150)
+        val (capped, wasHugeTruncated) = truncateSharedImportText(huge, maxChars = 100)
+        assertEquals(100, capped.length)
+        assertTrue(wasHugeTruncated)
+    }
+
+    // --- Issue #174: "Name: qty" with trailing notes & bullet/bold metadata exclusion ---
+
+    @Test
+    fun parseIngredientAndLLMRecipe_handlesTrailingNotesAndBulletBoldMetadata() {
+        val farina = parseIngredientLine("Farina: 500 g (setacciata)")
+        assertEquals(500.0, farina.amount!!, 0.01)
+        assertEquals("g", farina.unit)
+        assertEquals("Farina (setacciata)", farina.name)
+
+        val uova = parseIngredientLine("Uova: 3 medie")
+        assertEquals(3.0, uova.amount!!, 0.01)
+        assertEquals("", uova.unit)
+        assertEquals("Uova medie", uova.name)
+
+        val latte = parseIngredientLine("Latte: 500 ml, intero")
+        assertEquals(500.0, latte.amount!!, 0.01)
+        assertEquals("ml", latte.unit)
+        assertEquals("Latte, intero", latte.name)
+
+        val md = """
+            # Torta Casalinga
+            - **Porzioni:** 4
+            - Tempo: 30 min
+            - Difficoltà: facile
+
+            ## Ingredienti
+            - 300 g Farina
+            - Calorie: 350 kcal
+
+            ## Preparazione
+            1. Mescola e cuoci.
+        """.trimIndent()
+        val parsed = parseLLMRecipe(md)!!
+        assertEquals(4, parsed.baseServings)
+        assertEquals(30, parsed.timeMin)
+        assertEquals(listOf("Farina"), parsed.ingredients.map { it.name })
+    }
+
+    // --- Issue #175: Collective & fractional Italian word quantities ---
+
+    @Test
+    fun parseIngredientLine_parsesCollectiveAndFractionalWordQuantities() {
+        val paio = parseIngredientLine("un paio di uova")
+        assertEquals(2.0, paio.amount!!, 0.01)
+        assertEquals("", paio.unit)
+        assertEquals("uova", paio.name)
+
+        val dozzina = parseIngredientLine("una dozzina di uova")
+        assertEquals(12.0, dozzina.amount!!, 0.01)
+        assertEquals("", dozzina.unit)
+        assertEquals("uova", dozzina.name)
+
+        val mezzaDozzina = parseIngredientLine("mezza dozzina di uova")
+        assertEquals(6.0, mezzaDozzina.amount!!, 0.01)
+        assertEquals("uova", mezzaDozzina.name)
+
+        val manciata = parseIngredientLine("una manciata di prezzemolo")
+        assertEquals(1.0, manciata.amount!!, 0.01)
+        assertEquals("manciata", manciata.unit)
+        assertEquals("prezzemolo", manciata.name)
+
+        val quarto = parseIngredientLine("un quarto di limone")
+        assertEquals(0.25, quarto.amount!!, 0.01)
+        assertEquals("limone", quarto.name)
+
+        // Merges with count eggs cleanly
+        val mergedEggs = mergeShoppingItems(
+            listOf(ShoppingItem(id = "1", name = dozzina.name, amount = dozzina.amount, unit = dozzina.unit)),
+            listOf(ShoppingItem(id = "2", name = "Uovo", amount = 2.0, unit = ""))
+        )
+        assertEquals(1, mergedEggs.size)
+        assertEquals(14.0, mergedEggs[0].amount!!, 0.01)
+    }
+
+    // --- Issue #176: Day-aware timer formatting & spoken TalkBack duration ---
+
+    @Test
+    fun durationFormatters_formatDaysCleanlyWhilePreservingSub24hFormats() {
+        assertEquals("2g 00:00:00", formatClock(172_800))
+        assertEquals("2g 03:05:00", formatClock(172_800 + 3 * 3600 + 5 * 60))
+        assertEquals("02:00:00".drop(1), formatClock(7200)) // 2:00:00 unchanged
+        assertEquals("05:30", formatClock(330))
+
+        assertEquals("1 giorno", formatDurationShort(86_400))
+        assertEquals("2 giorni", formatDurationShort(172_800))
+        assertEquals("2g 3h", formatDurationShort(172_800 + 3 * 3600))
+        assertEquals("2h", formatDurationShort(7200))
+
+        assertEquals("2 giorni", formatDurationSpoken(172_800))
+        assertEquals("1 giorno e 1 ora", formatDurationSpoken(86_400 + 3600))
+        assertEquals("4 minuti e 32 secondi", formatDurationSpoken(272))
+    }
 }

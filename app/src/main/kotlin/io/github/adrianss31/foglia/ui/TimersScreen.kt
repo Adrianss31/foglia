@@ -54,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.adrianss31.foglia.data.ActiveTimer
 import io.github.adrianss31.foglia.data.formatClock
+import io.github.adrianss31.foglia.data.formatDurationSpoken
 import io.github.adrianss31.foglia.data.sortTimersByUrgency
 import kotlinx.coroutines.flow.StateFlow
 
@@ -222,9 +223,9 @@ fun TimersScreen(
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             val primaryActionDesc = when {
-                                t.finished -> "Ripeti timer ${t.label}, durata ${formatClock(t.originalSec ?: t.totalSec)}"
-                                t.running -> "Pausa timer ${t.label}, ${formatClock(t.remainingSec)} rimanenti"
-                                else -> "Riprendi timer ${t.label}, ${formatClock(t.remainingSec)} rimanenti"
+                                t.finished -> "Ripeti timer ${t.label}, durata ${formatDurationSpoken(t.originalSec ?: t.totalSec)}"
+                                t.running -> "Pausa timer ${t.label}, ${formatDurationSpoken(t.remainingSec)} rimanenti"
+                                else -> "Riprendi timer ${t.label}, ${formatDurationSpoken(t.remainingSec)} rimanenti"
                             }
                             FilledTonalButton(
                                 onClick = {

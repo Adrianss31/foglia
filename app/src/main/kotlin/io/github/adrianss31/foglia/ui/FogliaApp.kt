@@ -576,6 +576,7 @@ fun FogliaApp(
                 when (screen) {
                     AppScreen.LIBRARY -> LibraryScreen(
                         recipes = recipes,
+                        recipesLoaded = recipesLoaded,
                         timersFlow = viewModel.timers,
                         onlyFavorites = activeTab == "favorites",
                         showArchived = showArchived,
@@ -783,19 +784,24 @@ fun FogliaApp(
         ImportAiSheet(
             initialText = importInitialText,
             existingRecipes = recipes,
-            onDismiss = { showImportSheet = false },
+            onDismiss = {
+                showImportSheet = false
+                importInitialText = ""
+            },
             onSave = { newRecipe, goCook ->
                 viewModel.addRecipe(newRecipe)
                 currentRecipeId = newRecipe.id
                 cookInitialStep = 0
                 if (goCook) cookStepJumpNonce++
                 showImportSheet = false
+                importInitialText = ""
                 currentScreen = if (goCook) AppScreen.COOK else AppScreen.DETAIL
             },
             onOpenExisting = { existing ->
                 currentRecipeId = existing.id
                 cookInitialStep = 0
                 showImportSheet = false
+                importInitialText = ""
                 currentScreen = AppScreen.DETAIL
             },
             onReplaceExisting = { replaced, goCook ->
@@ -804,6 +810,7 @@ fun FogliaApp(
                 cookInitialStep = 0
                 if (goCook) cookStepJumpNonce++
                 showImportSheet = false
+                importInitialText = ""
                 currentScreen = if (goCook) AppScreen.COOK else AppScreen.DETAIL
             },
             onPromptCopied = {
